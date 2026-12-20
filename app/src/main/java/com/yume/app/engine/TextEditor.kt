@@ -396,6 +396,10 @@ class TextEditor(
 
     val dragging: Boolean get() = drag != 0
 
+    /** Corner [i] of the text's frame on the document: 0 top left, then clockwise. */
+    private fun cornerAt(s: TextSpec, a: TextArt, i: Int, out: FloatArray) =
+        s.toDocument(if (i == 1 || i == 2) a.hw else -a.hw, if (i >= 2) a.hh else -a.hh, out)
+
     fun startDrag(code: Int, x: Float, y: Float) {
         val e = edit ?: return
         val h = handles() ?: return
@@ -409,9 +413,10 @@ class TextEditor(
         startHh = a.textHh
         when (code) {
             in 1..4 -> {
-                corner[0] = h.frame[(code - 1) * 2]; corner[1] = h.frame[(code - 1) * 2 + 1]
-                val o = (code + 1) % 4
-                anchor[0] = h.frame[o * 2]; anchor[1] = h.frame[o * 2 + 1]
+                // The text's own corners: the handles stand a little outside
+                // them, by a distance that does not grow with the text.
+                cornerAt(e.spec, a, code - 1, corner)
+                cornerAt(e.spec, a, (code + 1) % 4, anchor)
                 grabX = x - corner[0]; grabY = y - corner[1]
             }
             in TAIL until BEND -> h.tails.getOrNull(code - TAIL)?.let { grabX = x - it[0]; grabY = y - it[1] }
@@ -445,7 +450,9 @@ class TextEditor(
                 val hi = min(TextSpec.MAX_SIZE, max(engine.width, engine.height) * 1.5f) / from.size
                 val k = k0.coerceIn(lo, max(lo, hi))
                 val s = from.transformed(k, anchor[0] * (1f - k), anchor[1] * (1f - k))
-                set(e, s)
+                // Laid out anew, a text is not exactly k times as large: put the corner back.
+                cornerAt(s, TextArt(s), (drag + 1) % 4, p)
+                set(e, s.copy(cx = s.cx + anchor[0] - p[0], cy = s.cy + anchor[1] - p[1]))
             }
             SIDE -> {
                 from.toLocal(x - grabX, y - grabY, p)

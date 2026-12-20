@@ -191,7 +191,8 @@ object TextLab {
                 val size0 = s.text.spec!!.size
                 touch(h0[4], h0[5], h0[4] + 40f, h0[5] + 30f, h0[4] + 90f, h0[5] + 70f)
                 val h1 = s.text.handles()!!.frame
-                ok("$tag corner resize", s.text.spec!!.size > size0 * 1.1f && abs(h1[0] - h0[0]) < 2f && abs(h1[1] - h0[1]) < 2f, "(${s.text.spec!!.size})")
+                ok("$tag corner resize", s.text.spec!!.size > size0 * 1.1f && abs(h1[0] - h0[0]) < 0.1f && abs(h1[1] - h0[1]) < 0.1f,
+                    "(${s.text.spec!!.size}, moved ${h1[0] - h0[0]}, ${h1[1] - h0[1]})")
                 // The tail's tip goes where it is dragged.
                 val tip = s.text.handles()!!.tails[0]
                 touch(tip[0], tip[1], tip[0] - 30f, tip[1] + 40f, tip[0] - 60f, tip[1] + 60f)
