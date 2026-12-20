@@ -14,8 +14,8 @@ android {
         applicationId = "com.yume.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.5.0"
+        versionCode = 11
+        versionName = "1.6.0"
         // Shown in Settings > About: which commit and when this build was made.
         val gitSha = runCatching {
             providers.exec { commandLine("git", "rev-parse", "--short", "HEAD") }
