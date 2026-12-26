@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="../../releases/latest"><img alt="Download" src="https://img.shields.io/badge/download-APK-9E908A?style=for-the-badge&logo=android&logoColor=white"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-1.2.3-CFC6B8?style=for-the-badge">
+  <a href="../../releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/samncg/yume-lab?label=version&style=for-the-badge&color=CFC6B8"></a>
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-5B5352?style=for-the-badge&logo=android&logoColor=white">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7B6F6F?style=for-the-badge&logo=kotlin&logoColor=white">
 </p>
@@ -28,12 +28,11 @@ Yume Lab (夢, "dream") is a drawing and painting app for a pen or a finger, on
 any screen size. The canvas gets the whole display, everything else floats on frosted
 glass, and every gesture, button and default can be changed in Settings.
 
-- **Feels like paper.** Strokes follow pressure and tilt, a tremor filter smooths
-  slow lines, and QuickShape snaps a held stroke into a clean line, arc or ellipse.
-  Ink keeps up with the pen: on Android 14 and up its end is drawn straight into
-  the picture on the display, and pencils catch the tooth of the paper.
-  Brushes land, bend and lift like brushes: pointed ones start and end in a
-  point, flat ones touch down and leave hair by hair and swing round corners.
+- **Keeps up with your pen.** Ink stays at the tip even when you draw fast with a
+  thick brush, and a tremor filter smooths slow lines.
+- **Brushes behave like brushes.** Strokes follow pressure and tilt. Pointed
+  brushes start and end in a point, flat ones touch down and leave hair by hair
+  and swing round corners, and pencils catch the tooth of the paper.
 - **Goes big.** Sparse, tiled layers keep memory to the painted area, so a 6K
   canvas opens and paints like a small one (12K and 16K are there too, as
   experimental sizes).
@@ -48,12 +47,15 @@ glass, and every gesture, button and default can be changed in Settings.
 ### Brushes
 <img src="docs/images/brush-studio.jpg" alt="Brush Studio" width="900">
 
-- 108 built-in brushes in groups: sketching, inking, calligraphy, painting,
-  acrylic, airbrushing, dual brushes, textures, watercolour, elements, erasers
-  and blenders.
+- 108 built-in brushes in groups: sketching, inking, calligraphy, painting, real
+  paint, acrylic, airbrushing, dual brushes, textures, watercolour, elements,
+  erasers and blenders.
+- **Real paint**: oils, acrylics and gouaches carry paint that mixes with what is
+  under it and drags it along in streaks. They never run out, unless you turn
+  up "Runs dry" for a brush.
 - **Brush Studio** with a live stroke preview: size, opacity, flow, hardness,
-  spacing, grain, jitter, pressure curves, tilt, velocity, colour dynamics, wet
-  edges, wet mix and blend mode.
+  spacing, grain, jitter, pressure curves, tilt, velocity, colour dynamics,
+  tapers, rough edges, bristles, wet edges, wet mix and blend mode.
 - **Import** Procreate (`.brush`, `.brushset`), Photoshop (`.abr`), Clip Studio
   Paint (`.sut`, `.sutg`) and GIMP (`.gbr`) brushes, several files at once.
 - The hover cursor is the exact first dab of your stroke: shape, angle, size at
@@ -111,6 +113,9 @@ glass, and every gesture, button and default can be changed in Settings.
   finger, or set the tip, turn, spin and perspective exactly.
 
 ### Tools
+- **QuickShape**: hold still at the end of a stroke and it snaps to a clean line,
+  arc, ellipse or polygon. Touch with a second finger to make it perfect: a
+  circle, a square, or a line at a multiple of 15°.
 - Selection (freehand, rectangle, oval, automatic) with copy, cut, paste and
   copy all layers; transform with free, distort (perspective), warp and 3D
   modes;
@@ -128,9 +133,9 @@ glass, and every gesture, button and default can be changed in Settings.
   downloads once, when you pick it, from the
   [Google Fonts collection](https://github.com/google/fonts) (all under the SIL
   Open Font License), and works offline from then on.
-- **Speech balloons** that fit themselves around the words: speech, thought,
-  shout, whisper, shaky and caption shapes, with up to four tails you drag to
-  point and bend.
+- **Speech balloons** that fit themselves around the words: speech, rounded,
+  thought, shout, whisper, shaky and caption shapes, with up to four tails you
+  drag to point and bend.
 - Adjustments: hue, saturation, brightness, blur, noise, sharpen, motion blur,
   curves, levels, colour balance, gradient map, posterize and threshold, plus
   bloom, glow, glitch, halftone, chromatic aberration, mosaic, lens flare,
@@ -205,16 +210,19 @@ Yume Lab needs Android 10 or newer and works on phones, tablets and foldables:
 the interface rearranges itself for the screen it is on, and a stylus adds
 pressure and tilt.
 
-> The release APK is signed with a development key, so Android may warn about
-> it, and it installs as a separate app from any Play Store build.
+A newer version installs over the one you have and keeps your artworks and
+brushes. What changed in each is on the [releases page](../../releases).
+
+> The release APK is signed with a development key, so Android may warn you
+> before installing it.
 
 ## Building from source
 
 Requirements: Android Studio (or the Android SDK with JDK 17).
 
 ```bash
-git clone https://github.com/samncg/yume.git
-cd yume
+git clone https://github.com/samncg/yume-lab.git
+cd yume-lab
 ./gradlew :app:assembleRelease
 ```
 
