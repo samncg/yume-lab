@@ -28,7 +28,8 @@ import kotlin.math.min
 class SurfaceRenderer(
     private val session: DrawingSession,
     private val holder: SurfaceHolder,
-    private val density: Float
+    private val density: Float,
+    private val view: android.view.SurfaceView? = null
 ) : Thread("Yume-Render") {
 
     @Volatile private var running = true
@@ -179,14 +180,110 @@ class SurfaceRenderer(
     fun setSurfaceSize(width: Int, height: Int) {
         surfaceW = width
         surfaceH = height
+        displayChanged()
         wake()
     }
 
     fun wake() {
         lock.withLock {
             renderRequested = true
+            wakes++
             wakeSignal.signalAll()
         }
+    }
+
+    // ---------------------------------------------------- frames of a stroke
+
+    /** Counts [wake] calls: whether anything came in since the loop last looked. */
+    @Volatile private var wakes = 0L
+    private val vsync = VsyncClock {
+        lock.withLock {
+            wakes++
+            wakeSignal.signalAll()
+        }
+    }
+    /** The refresh the last queued frame was drawn in. */
+    private var framedAt = -1L
+
+    private var front: FrontLayer? = null
+    private var frontTried = 0L
+    private val frontArea = Rect()
+    private val frontBox = android.graphics.RectF()
+    private val freshAt = LongArray(FRONT_ROWS)
+    private val freshBox = Array(FRONT_ROWS) { android.graphics.RectF() }
+    private var freshNext = 0
+    private val frontMatrix = Matrix()
+    private var strokeSeen = 0L
+    /** Painted since it was last drawn into [front]. */
+    private var frontStale = false
+
+    private fun frontLayer(): FrontLayer? {
+        val v = view ?: return null
+        if (android.os.Build.VERSION.SDK_INT < 34) return null
+        front?.let { if (it.width == surfaceW && it.height == surfaceH) return it else { it.release(); front = null } }
+        val key = surfaceW * 100_000L + surfaceH
+        if (frontTried == key) return null
+        frontTried = key
+        return FrontLayer.over(v, surfaceW, surfaceH).also { front = it }
+    }
+
+    /** The screen was resized or turned: the layer is made anew when next needed. */
+    fun displayChanged() {
+        frontTried = 0L
+        frontReset = true
+    }
+    @Volatile private var frontReset = false
+
+    /**
+     * Shows the newest part of the stroke at once ([FrontLayer]): everything
+     * painted in the last [FRONT_KEEP_NS], by when the queued frames have it.
+     */
+    private fun drawFront() {
+        if (android.os.Build.VERSION.SDK_INT < 34) return
+        val engine = session.engine
+        val now = System.nanoTime()
+        val live = session.strokeInProgress
+        if (live) strokeSeen = now
+        if (frontReset) {
+            frontReset = false
+            front?.release()
+            front = null
+        }
+        val matrix = session.view.matrix
+        val moved = matrix != frontMatrix
+        if (moved) frontMatrix.set(matrix)
+        // A stroke only: anything else that changes the picture (undo, a pan)
+        // must not show over the frames that are still queued.
+        val over = !live && now - strokeSeen > FRONT_KEEP_NS
+        if (moved || over || session.playbackFrame() != null) {
+            freshAt.fill(0L)
+            front?.hide()
+            if (!live) {
+                engine.freshRect.setEmpty()
+                return
+            }
+        }
+        if (!live) {
+            // The pen has left: the layer stays until its frames are through.
+            if (front?.shown != true) { engine.freshRect.setEmpty(); return }
+        }
+        if (!engine.freshRect.isEmpty) {
+            frontBox.set(engine.freshRect)
+            engine.freshRect.setEmpty()
+            matrix.mapRect(frontBox)
+            frontBox.inset(-3f, -3f)
+            freshBox[freshNext].set(frontBox)
+            freshAt[freshNext] = now
+            freshNext = (freshNext + 1) % FRONT_ROWS
+            frontStale = true
+        }
+        if (!frontStale) return
+        frontBox.setEmpty()
+        for (i in 0 until FRONT_ROWS) if (freshAt[i] != 0L && now - freshAt[i] < FRONT_KEEP_NS) frontBox.union(freshBox[i])
+        if (!frontBox.intersect(0f, 0f, surfaceW.toFloat(), surfaceH.toFloat())) return
+        frontBox.roundOut(frontArea)
+        val layer = frontLayer() ?: return
+        if (layer.draw(frontArea) { paintScene(it, frontArea) }) frontStale = false
     }
 
     fun shutdown() {
@@ -204,6 +301,7 @@ class SurfaceRenderer(
         try {
             while (running) {
                 var work = false
+                val seen = wakes
                 val st0 = System.nanoTime()
                 session.runCommands()
                 val st1 = System.nanoTime()
@@ -254,7 +352,20 @@ class SurfaceRenderer(
                     lock.withLock { renderRequested = true }
                 }
 
-                if (renderRequested) {
+                // Fast path: the stroke's end, before anything that may wait.
+                drawFront()
+                val stroke = session.strokeInProgress
+                vsync.run(stroke)
+                val tick = vsync.ticks
+                if (stroke && tick == framedAt && renderRequested) {
+                    // This refresh has its frame. The next one is drawn when it
+                    // is due, unless the pen moves first.
+                    lock.withLock {
+                        if (wakes == seen && running) wakeSignal.await(9L, TimeUnit.MILLISECONDS)
+                    }
+                    if (vsync.ticks == tick && wakes == seen) framedAt = -1L
+                } else if (renderRequested) {
+                    framedAt = tick
                     renderRequested = false
                     drawFrame()
                     val st4 = System.nanoTime()
@@ -283,6 +394,9 @@ class SurfaceRenderer(
                 }
             }
         } finally {
+            vsync.close()
+            front?.release()
+            front = null
             session.wakeListener = null
             session.ownerThread = null
         }
@@ -398,6 +512,7 @@ class SurfaceRenderer(
             }
         }
 
+        val traceStart = System.nanoTime()
         val canvas = lockCanvas() ?: return
         try {
             if (DEBUG_STATS && !loggedGeometry) {
@@ -408,6 +523,29 @@ class SurfaceRenderer(
                         "rotation=${view.rotationDeg} t=(${view.tx},${view.ty}) doc=${view.docWidth}x${view.docHeight}"
                 )
             }
+            paintScene(canvas)
+            recordFrame()
+        } catch (t: Throwable) {
+            // A dropped frame is always better than a dead render thread.
+        } finally {
+            try {
+                holder.unlockCanvasAndPost(canvas)
+                InkTrace.frame(traceStart)
+            } catch (ignored: Throwable) {
+            }
+        }
+    }
+
+    private val areaDoc = android.graphics.RectF()
+    private val areaRect = Rect()
+
+    /**
+     * Everything the surface shows. With [area] (screen px, the canvas clipped
+     * to it) only what is needed there, and none of the upkeep a queued frame does.
+     */
+    private fun paintScene(canvas: Canvas, area: Rect? = null) {
+        val live = area != null
+        val view = session.view
             canvas.drawColor(surroundColor())
             val engine = session.engine
             val matrix = view.matrix
@@ -424,13 +562,22 @@ class SurfaceRenderer(
                 docRect.set(0, 0, engine.width, engine.height)
                 canvas.drawBitmap(played, null, docRect, playPaint)
             } else if (engine.compositeIsSparse) {
-                val rect = documentViewport(view, engine.width, engine.height)
-                engine.priorityRect.set(rect)
+                var rect = documentViewport(view, engine.width, engine.height)
+                if (area == null) engine.priorityRect.set(rect)
+                else {
+                    // [documentViewport] left the inverse of the view in [invView].
+                    areaDoc.set(area)
+                    invView.mapRect(areaDoc)
+                    areaDoc.roundOut(areaRect)
+                    areaRect.inset(-2, -2)
+                    if (!areaRect.intersect(rect)) areaRect.setEmpty()
+                    rect = areaRect
+                }
                 if (view.scale < MIP_ZOOM_THRESHOLD) {
                     // Zoomed out far enough that a full-resolution blit would
                     // touch every visible tile: use the downscaled composite.
                     engine.enableMip()
-                    if (engine.hasMipDirty) {
+                    if (engine.hasMipDirty && !live) {
                         // While painting, the frame's time goes to the stroke:
                         // the fresh paint is drawn from the full-resolution
                         // composite below, and the mip catches up afterwards.
@@ -454,7 +601,7 @@ class SurfaceRenderer(
                     // being painted. Other layers are not needed to pan: the
                     // composite stays resident, and prefetching all of them would
                     // only thrash the budget.
-                    TileCache.active?.let { _ ->
+                    if (!live) TileCache.active?.let { _ ->
                         val m = TileStoreConfig.tileSize
                         prefetchRect.set(
                             max(0, rect.left - m), max(0, rect.top - m),
@@ -498,15 +645,6 @@ class SurfaceRenderer(
             drawPendingInk(canvas, matrix)
             drawPrediction(canvas, matrix)
             drawHover(canvas, matrix)
-            recordFrame()
-        } catch (t: Throwable) {
-            // A dropped frame is always better than a dead render thread.
-        } finally {
-            try {
-                holder.unlockCanvasAndPost(canvas)
-            } catch (ignored: Throwable) {
-            }
-        }
     }
 
     private fun drawCanvasBorder(canvas: Canvas, matrix: Matrix, w: Int, h: Int) {
@@ -1195,7 +1333,7 @@ class SurfaceRenderer(
 
     private fun drawPrediction(canvas: Canvas, matrix: Matrix) {
         val tip = session.predictedTip ?: return
-        if (!session.strokeInProgress) return
+        if (!session.strokeInProgress || session.strokeIsInk) return
         val live = session.liveCursor() ?: return
         val from = floatArrayOf(live[0], live[1])
         matrix.mapPoints(from)
@@ -1279,3 +1417,6 @@ class SurfaceRenderer(
 
 /** Input painted per render-loop turn before a frame is drawn (the rest waits a turn). */
 private const val INPUT_BUDGET_NS = 12_000_000L
+/** How long paint stays in the front layer: longer than a queued frame takes to show. */
+private const val FRONT_KEEP_NS = 90_000_000L
+private const val FRONT_ROWS = 64

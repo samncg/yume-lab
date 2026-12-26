@@ -69,6 +69,33 @@ object BrushDab {
         bmp.setPixels(px, 0, w, 0, 0, w, h)
     }
 
+    /**
+     * The coverage of a plain round tip from its centre (0) to its rim (1):
+     * what [generate] draws, as a function.
+     */
+    fun profile(preset: BrushPreset): (Float) -> Float {
+        val hardness = preset.hardness.coerceIn(0f, 1f)
+        val glow = preset.glow
+        val wet = preset.wetEdges.coerceIn(0f, 1f)
+        val core = (hardness * 0.92f).coerceIn(0f, 0.92f)
+        val mid = (core + (1f - core) * 0.55f).coerceIn(core, 0.99f)
+        val far = (mid + 1f) * 0.5f
+        return { d ->
+            var a = when {
+                hardness >= 0.995f || d <= core -> 1f
+                d <= mid -> 1f - 0.2f * (d - core) / (mid - core)
+                d <= far -> 0.8f - 0.6f * (d - mid) / (far - mid)
+                else -> 0.2f * (1f - d).coerceAtLeast(0f) / (1f - far)
+            }
+            if (glow) a += (1f - a) * 0.25f * (1f - (d - 0.2f) / 0.8f).coerceIn(0f, 1f)
+            if (wet > 0f) {
+                val rim = ((d - 0.45f) / 0.4f).coerceIn(0f, 1f)
+                a *= 1f - wet * 0.9f * (1f - rim * rim * (3f - 2f * rim))
+            }
+            a
+        }
+    }
+
     private fun generate(
         hardness: Float, grain: Float, glow: Boolean,
         shape: Bitmap? = null, grainTexture: Bitmap? = null

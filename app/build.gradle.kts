@@ -50,13 +50,26 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+            buildConfigField("boolean", "INK_TRACE", "true")
         }
         release {
+            buildConfigField("boolean", "INK_TRACE", "false")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (keystoreFile.exists()) signingConfigs.getByName("release")
             else signingConfigs.getByName("debug")
+        }
+        // Release code with pen-to-screen tracing (InkTrace): debug code is
+        // several times slower, so feel is measured on this one. Not shrunk:
+        // that takes most of a release build's time and hardly changes speed.
+        create("bench") {
+            initWith(getByName("release"))
+            isMinifyEnabled = false
+            isShrinkResources = false
+            matchingFallbacks += "release"
+            isProfileable = true
+            buildConfigField("boolean", "INK_TRACE", "true")
         }
     }
 

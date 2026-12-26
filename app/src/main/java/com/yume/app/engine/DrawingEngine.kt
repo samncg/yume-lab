@@ -901,6 +901,13 @@ class DrawingEngine(val width: Int, val height: Int) {
      * merged into one bounding box: a box would re-include tiles already done
      * and, at 8K, never converge.
      */
+    /** Everything composited since the renderer last looked, in document px. */
+    val freshRect = Rect()
+
+    private fun fresh(r: Rect) {
+        if (freshRect.isEmpty) freshRect.set(r) else freshRect.union(r)
+    }
+
     fun flush(): Boolean {
         if (dirty.isEmpty && dirtyTiles.isEmpty() && pending.isEmpty()) return false
         frameStart = System.nanoTime()
@@ -912,6 +919,7 @@ class DrawingEngine(val width: Int, val height: Int) {
             // New damage first: it is what the user is looking at right now.
             val d = Rect(dirty)
             dirty.setEmpty()
+            fresh(d)
             if (prio.isEmpty || !Rect.intersects(prio, d) || prio.contains(d)) {
                 compositeRegion(d)
             } else {
@@ -948,6 +956,7 @@ class DrawingEngine(val width: Int, val height: Int) {
                 }
                 deferredInPass = 0
                 compositeRegion(r)
+                fresh(r)
                 // The mip follows only what was really composited; a deferred
                 // tile marks it when its turn comes.
                 if (deferredInPass == 0) mipDirtyUnion(r)
@@ -969,6 +978,7 @@ class DrawingEngine(val width: Int, val height: Int) {
             }
             deferredInPass = 0
             compositeRegion(r)
+            fresh(r)
             if (sparseMode && deferredInPass == 0) mipDirtyUnion(r)
         }
         TileCache.active?.let { if (it.evictEveryOp) it.evictTo() }

@@ -122,7 +122,7 @@ class CanvasView(
         if (renderer != null) return
         if (width <= 0 || height <= 0) return
         updateTopInset()
-        val r = SurfaceRenderer(session, holder, density)
+        val r = SurfaceRenderer(session, holder, density, this)
         renderer = r
         r.setSurfaceSize(width, height)
         r.start()
@@ -263,6 +263,7 @@ class CanvasView(
         predictStroke = stylus && target == Mode.Stroke && session.tool == Tool.Brush &&
             com.yume.app.data.AppSettings.prediction && session.activeIsPen
         session.predictedTip = null
+        session.predictAheadMs = if (stylus && com.yume.app.data.AppSettings.prediction) INK_AHEAD_MS else 0f
         // The pen's samples reach us as they arrive, not batched per frame.
         if (stylus && android.os.Build.VERSION.SDK_INT >= 30) requestUnbufferedDispatch(event)
         val down = downEvent(event, 0, barrel)
@@ -467,7 +468,9 @@ class CanvasView(
             pressure = pressureAt(event, index),
             tilt = tiltAt(event, index),
             stylus = isStylus(event),
-            eraserButton = barrel
+            eraserButton = barrel,
+            orientation = orientationAt(event, index),
+            timeNs = eventNanos(event)
         )
 
     private fun moveEvent(event: MotionEvent, index: Int): InputEvent {
@@ -475,22 +478,47 @@ class CanvasView(
         val xs = FloatArray(count)
         val ys = FloatArray(count)
         val ps = FloatArray(count)
+        val ts = LongArray(count)
+        // Each sample with its own pressure and tilt: the events between two
+        // frames hold several, and one pressure for all made the line's width
+        // jump from batch to batch.
+        val pen = FloatArray(count * 4)
         for (h in 0 until event.historySize) {
-            sample(event.getHistoricalX(index, h), event.getHistoricalY(index, h), event.getHistoricalEventTime(h))
+            val x = event.getHistoricalX(index, h)
+            val y = event.getHistoricalY(index, h)
+            sample(x, y, event.getHistoricalEventTime(h))
             xs[h] = filtered[0]
             ys[h] = filtered[1]
-            ps[h] = pressureAt(event, index)
+            ps[h] = pressureAt(event, index, h)
+            ts[h] = historicalNanos(event, h)
+            pen[h * 4] = x
+            pen[h * 4 + 1] = y
+            pen[h * 4 + 2] = tiltAt(event, index, h)
+            pen[h * 4 + 3] = orientationAt(event, index, h)
         }
         sample(event.getX(index), event.getY(index), event.eventTime)
         xs[count - 1] = filtered[0]
         ys[count - 1] = filtered[1]
         ps[count - 1] = pressureAt(event, index)
+        ts[count - 1] = eventNanos(event)
+        pen[count * 4 - 4] = event.getX(index)
+        pen[count * 4 - 3] = event.getY(index)
+        pen[count * 4 - 2] = tiltAt(event, index)
+        pen[count * 4 - 1] = orientationAt(event, index)
+        InkTrace.received(ts[count - 1])
         if (predictStroke && mode == Mode.Stroke) {
             val tip = FloatArray(2)
             session.predictedTip = if (predictor.predict(PREDICT_AHEAD_MS, PREDICT_MAX_DP * density, tip)) tip else null
         }
-        return InputEvent.Move(activePointerId, xs, ys, ps, tiltAt(event, index), orientationAt(event, index))
+        return InputEvent.Move(activePointerId, xs, ys, ps, tiltAt(event, index), orientationAt(event, index), ts, pen)
     }
+
+    /** Sample times in ns: whole milliseconds before Android 14. */
+    private fun eventNanos(e: MotionEvent): Long =
+        if (android.os.Build.VERSION.SDK_INT >= 34) e.eventTimeNanos else e.eventTime * 1_000_000L
+
+    private fun historicalNanos(e: MotionEvent, h: Int): Long =
+        if (android.os.Build.VERSION.SDK_INT >= 34) e.getHistoricalEventTimeNanos(h) else e.getHistoricalEventTime(h) * 1_000_000L
 
     /** One pen sample through the tremor filter (into [filtered]) and the predictor. */
     private fun sample(x: Float, y: Float, t: Long) {
@@ -808,9 +836,9 @@ class CanvasView(
         return major > 80f * density
     }
 
-    private fun pressureAt(event: MotionEvent, index: Int): Float {
+    private fun pressureAt(event: MotionEvent, index: Int, h: Int = -1): Float {
         val raw = try {
-            event.getPressure(index)
+            if (h < 0) event.getPressure(index) else event.getHistoricalPressure(index, h)
         } catch (t: Throwable) {
             1f
         }
@@ -828,12 +856,16 @@ class CanvasView(
         }
     }
 
-    private fun orientationAt(event: MotionEvent, index: Int): Float =
-        runCatching { event.getAxisValue(MotionEvent.AXIS_ORIENTATION, index) }.getOrDefault(0f)
+    /** An axis now, or at the history sample [h] of a batched event. */
+    private fun axis(event: MotionEvent, axis: Int, index: Int, h: Int): Float =
+        if (h < 0) event.getAxisValue(axis, index) else event.getHistoricalAxisValue(axis, index, h)
 
-    private fun tiltAt(event: MotionEvent, index: Int): Float {
+    private fun orientationAt(event: MotionEvent, index: Int, h: Int = -1): Float =
+        runCatching { axis(event, MotionEvent.AXIS_ORIENTATION, index, h) }.getOrDefault(0f)
+
+    private fun tiltAt(event: MotionEvent, index: Int, h: Int = -1): Float {
         return try {
-            val radians = event.getAxisValue(MotionEvent.AXIS_TILT, index)
+            val radians = axis(event, MotionEvent.AXIS_TILT, index, h)
             (radians / (Math.PI / 2.0)).toFloat().coerceIn(0f, 1f)
         } catch (t: Throwable) {
             0f
@@ -854,6 +886,8 @@ private const val QUICKSHAPE_SLOP_DP = 11f
 /** Tip prediction: how far ahead, and never further than this from the pen. */
 private const val PREDICT_AHEAD_MS = 22f
 private const val PREDICT_MAX_DP = 40f
+/** The same for strokes that draw their own end: about what it takes to reach the screen. */
+private const val INK_AHEAD_MS = 14f
 
 /** Multi-finger taps: how far a finger may drift, and how long the tap may take. */
 private const val TAP_SLOP_DP = 30f

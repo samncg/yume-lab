@@ -1179,3 +1179,35 @@ phase=35-comp-clip L0=26b5fa73 L1=412503cf/4512cb4c L2=5505eea5/0934e1ed L3=9ff2
 # freeze8k (new, harness) and on-device 8K with a 900 px brush at 0 % spacing:
 # loop turns were ~200 ms each while painting (4-5 fps); now only the stroke
 # ends exceed 100 ms (130-240 ms at lift).
+
+# --- Live ink (Dec 2026) --------------------------------------------------------
+# In the render loop strokes are painted from the pen's own samples: smoothed in
+# time (InkPath), and for plain brushes laid as coverage (InkSurface) and shown
+# through a front-buffer layer (FrontLayer). Harness painting keeps the exact
+# path, so golden and features are byte-identical to the previous gate.
+# inktest (new, harness) paints the live way: the same pixels however samples
+# fall into frames, with or without prediction, tiled and dense, and after undo,
+# redo and cancel. Hashes of the tiled canvas, 700x520:
+
+inktest pen          PASS 2d0205f5 dense:0/0
+inktest pencil       PASS bf252c74 dense:0/0
+inktest airbrush     PASS a8056fdc dense:0/0
+inktest charcoal     PASS 8e0ac887 dense:0/0
+inktest eraser       PASS 157a192d dense:0/0
+inktest half-opacity PASS 38cf783f dense:0/0
+inktest alpha-lock   PASS 37c84c68 dense:0/0
+inktest mask         PASS 7097a1f0 dense:0/0
+inktest selection    PASS 1cd8869d dense:0/0
+inktest symmetry     PASS 9965b2e7 dense:0/0
+inktest radial       PASS 6084226e dense:0/0
+inktest pattern      PASS 6199a8eb dense:0/0
+inktest assist       PASS abb3562b dense:0/0
+inktest real-paint   PASS 86939d49 dense:0/0
+inktest watercolour  PASS 2742314d dense:0/0
+inktest smudge       PASS 08066c8a dense:0/0
+inktest tilt-shade   PASS 04cc8c61 dense:0/0
+inktest tap          PASS 9e157ae2 dense:0/0
+inktest zoomed-out   PASS 17123637 dense:0/0
+# Pen to screen, release code, 67 px pen at 0 % spacing in fast circles, 240 Hz:
+#   before 3508 ms median (the paint fell behind), now 9 ms into the display's
+#   buffer (838 draws, p95 12 ms) and 19 ms for the queued frames under it.

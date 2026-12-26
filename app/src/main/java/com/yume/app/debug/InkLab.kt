@@ -1,0 +1,437 @@
+package com.yume.app.debug
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.util.Log
+import com.yume.app.YumeApp
+import com.yume.app.engine.BrushCategory
+import com.yume.app.engine.BrushLibrary
+import com.yume.app.engine.BrushPreset
+import com.yume.app.engine.DrawingEngine
+import com.yume.app.engine.DrawingSession
+import com.yume.app.engine.History
+import com.yume.app.engine.InputEvent
+import com.yume.app.engine.TileStoreConfig
+import com.yume.app.engine.Tool
+import java.io.File
+import java.util.zip.CRC32
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Debug-only: strokes painted the live way (the pen's own samples, smoothed in
+ * time and painted as coverage). Modes `inklab` (sheets to look at, the way
+ * strokes were painted before against now), `inktest` (checks and hashes) and
+ * `inkbench` (how much pen time a stroke costs to paint).
+ */
+object InkLab {
+    private const val TAG = "InkLab"
+
+    /** One pen sample: screen position, pressure, tilt, orientation, time. */
+    private class Sample(val x: Float, val y: Float, val p: Float, val tilt: Float, val ori: Float, val t: Long)
+
+    private class Bench(w: Int, h: Int, val scale: Float = 1f, background: Int = 0xFFFFFFFF.toInt()) {
+        val engine = DrawingEngine(w, h).also { it.backgroundColor = background }
+        val session = DrawingSession("ink", "Ink lab", engine, History())
+
+        init {
+            session.view.setViewport(w, h)
+            session.view.pan(w / 2f, h / 2f)
+            session.presets = BrushLibrary.defaults
+            session.assist = 0f
+            session.quickShapeEnabled = false
+            engine.selectLayer(engine.layers.first().id)
+        }
+
+        fun use(p: BrushPreset, colour: Int) {
+            session.presets = session.presets.filter { it.id != p.id } + p
+            session.category = p.category
+            session.activePresetId = p.id
+            session.tool = when (p.category) {
+                BrushCategory.Brush -> Tool.Brush
+                BrushCategory.Eraser -> Tool.Eraser
+                BrushCategory.Smudge -> Tool.Smudge
+            }
+            session.color = colour
+            session.runCommands()
+        }
+
+        /** Plays [s] as frames of [perFrame] samples; [lift] false leaves the pen down. */
+        fun play(s: List<Sample>, perFrame: Int, lift: Boolean = true) {
+            val d = s.first()
+            session.pushInput(InputEvent.Down(0, d.x, d.y, d.p, d.tilt, true, false, d.ori, d.t))
+            session.runInput()
+            var i = 1
+            while (i < s.size) {
+                val n = min(perFrame, s.size - i)
+                val part = s.subList(i, i + n)
+                session.pushInput(
+                    InputEvent.Move(
+                        0, FloatArray(n) { part[it].x }, FloatArray(n) { part[it].y }, FloatArray(n) { part[it].p },
+                        part.last().tilt, part.last().ori, LongArray(n) { part[it].t },
+                        FloatArray(n * 4) { k ->
+                            val q = part[k / 4]
+                            when (k % 4) { 0 -> q.x; 1 -> q.y; 2 -> q.tilt; else -> q.ori }
+                        }
+                    )
+                )
+                session.runInput()
+                i += n
+            }
+            if (lift) {
+                session.pushInput(InputEvent.Up(0))
+                session.runInput()
+            }
+        }
+
+        fun pixels(): IntArray {
+            engine.compositeAll()
+            val b = engine.flatten()
+            val out = IntArray(b.width * b.height)
+            b.getPixels(out, 0, b.width, 0, 0, b.width, b.height)
+            b.recycle()
+            return out
+        }
+    }
+
+    /**
+     * A hand's stroke through ([at] of 0..1), [ms] long, sampled at [hz]:
+     * whole-pixel-ish noise as a digitiser gives, pressure that lands, presses
+     * and lifts, and the speed of a hand (slow at both ends).
+     */
+    private fun hand(
+        ms: Int, hz: Int = 240, seed: Long = 5, noise: Float = 0.35f, peak: Float = 0.85f, flick: Boolean = false,
+        at: (Float) -> FloatArray
+    ): List<Sample> {
+        val rnd = java.util.Random(seed)
+        val n = max(4, ms * hz / 1000)
+        return List(n + 1) { i ->
+            val u = i / n.toFloat()
+            // Quick strokes leave the paper at speed; careful ones stop first.
+            val t = if (flick) u * u * (1.6f - 0.6f * u) else u * u * (3 - 2 * u)
+            val q = at(t)
+            val press = when {
+                u < 0.12f -> 0.12f + (peak - 0.12f) * (u / 0.12f)
+                u > 0.8f -> peak * (1f - ((u - 0.8f) / 0.2f) * 0.85f)
+                else -> peak + sin(u * 9f) * 0.06f
+            }
+            Sample(
+                q[0] + (rnd.nextGaussian() * noise).toFloat(), q[1] + (rnd.nextGaussian() * noise).toFloat(),
+                press.coerceIn(0.02f, 1f), 0.35f, 0.6f, 1_000_000_000L + i * 1_000_000_000L / hz
+            )
+        }
+    }
+
+    private fun wave(x0: Float, y0: Float, x1: Float, amp: Float, turns: Float) = { t: Float ->
+        floatArrayOf(x0 + (x1 - x0) * t, y0 + sin(t * turns * 2 * PI).toFloat() * amp)
+    }
+
+    private fun loops(x0: Float, y0: Float, x1: Float, r: Float, turns: Int) = { t: Float ->
+        val a = t * turns * 2 * PI
+        floatArrayOf(x0 + (x1 - x0) * t + (cos(a) * r).toFloat(), y0 + (sin(a) * r).toFloat())
+    }
+
+    private fun preset(id: String, size: Float) = BrushLibrary.defaults.first { it.id == id }.copy(size = size)
+
+    /** Sheets: every line painted as before (left) and as now (right), and a close-up of both. */
+    fun lab(app: YumeApp): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        try {
+            sheet(app, "inklab1", listOf(
+                "studio-pen" to 6f, "studio-pen" to 24f, "studio-pen" to 60f, "fine-liner" to 4f, "brush-pen" to 26f,
+                "crow-quill" to 10f, "ballpoint" to 5f, "marker" to 30f, "monoline" to 12f, "script-brush" to 26f
+            ))
+            sheet(app, "inklab2", listOf(
+                "pencil-hb" to 8f, "pencil-2h" to 6f, "pencil-mech" to 4f, "graphite-shade" to 70f, "charcoal-stick" to 40f,
+                "dry-ink" to 18f, "flat-nib" to 30f, "soft-brush" to 60f, "hard-airbrush" to 60f, "sumi-ink" to 30f
+            ))
+            return "inklab: files/inklab1.png files/inklab2.png\n"
+        } catch (t: Throwable) {
+            Log.e(TAG, "inklab failed", t)
+            return "inklab: FAIL ${t.javaClass.simpleName}: ${t.message}\n"
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+    }
+
+    private fun sheet(app: YumeApp, file: String, wanted: List<Pair<String, Float>>) {
+        val brushes = wanted.filter { (id, _) -> BrushLibrary.defaults.any { it.id == id } }
+        val w = 1100
+        val row = 170
+        val h = row * brushes.size
+        val shots = listOf(false, true).map { live ->
+            val b = Bench(w, h)
+            b.session.inkForTest = live
+            for ((i, e) in brushes.withIndex()) {
+                val y = row * i + row / 2f
+                b.use(preset(e.first, e.second), 0xFF1B1B1F.toInt())
+                b.play(hand(420, seed = 5L + i, at = wave(40f, y, 420f, 46f, 1.5f)), 2)
+                b.play(hand(620, seed = 90L + i, at = loops(500f, y, 760f, 44f, 4)), 2)
+                b.play(hand(70, seed = 40L + i, flick = true) { t -> floatArrayOf(830f + 200f * t, y + 50f - 100f * t) }, 2)
+                b.play(hand(60, seed = 70L + i, flick = true) { t -> floatArrayOf(860f + 200f * t, y + 60f - 80f * t * t) }, 2)
+            }
+            b.engine.compositeAll()
+            b.engine.flatten()
+        }
+        val zoom = 4
+        val cw = 260
+        val out = Bitmap.createBitmap(w * 2, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        shots.forEachIndexed { i, s -> c.drawBitmap(s, (i * w).toFloat(), 0f, null) }
+        save(app, "$file.png", out)
+        // Close-ups at 4x: the loops of each brush, before and now.
+        val near = Bitmap.createBitmap(cw * zoom * 2, 110 * zoom * brushes.size, Bitmap.Config.ARGB_8888)
+        val nc = Canvas(near)
+        val sharp = Paint()
+        for (i in brushes.indices) for (k in 0..1) {
+            val src = android.graphics.Rect(470, row * i + 30, 470 + cw, row * i + 140)
+            val dst = android.graphics.Rect(k * cw * zoom, 110 * zoom * i, (k + 1) * cw * zoom, 110 * zoom * (i + 1))
+            nc.drawBitmap(shots[k], src, dst, sharp)
+        }
+        save(app, "$file-near.png", near)
+        shots.forEach { it.recycle() }
+    }
+
+    private fun save(app: YumeApp, name: String, b: Bitmap) {
+        File(app.filesDir, name).outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        b.recycle()
+    }
+
+    private fun crc(px: IntArray): String {
+        val c = CRC32()
+        val b = java.nio.ByteBuffer.allocate(px.size * 4)
+        b.asIntBuffer().put(px)
+        c.update(b.array())
+        return "%08x".format(c.value)
+    }
+
+    /** Pixels that differ, and by how much at most. */
+    private fun diff(a: IntArray, b: IntArray): Pair<Int, Int> {
+        var n = 0
+        var worst = 0
+        for (i in a.indices) {
+            if (a[i] == b[i]) continue
+            n++
+            for (s in intArrayOf(0, 8, 16, 24)) worst = max(worst, abs((a[i] ushr s and 255) - (b[i] ushr s and 255)))
+        }
+        return n to worst
+    }
+
+    private val cases = listOf(
+        "pen", "pencil", "airbrush", "charcoal", "eraser", "half-opacity", "alpha-lock", "mask", "selection",
+        "symmetry", "radial", "pattern", "assist", "real-paint", "watercolour", "smudge", "tilt-shade", "tap", "zoomed-out"
+    )
+
+    /** Paints [case]; [perFrame] samples a frame, [ahead] ms of prediction. Returns the bench, pen lifted. */
+    private fun paint(case: String, sparse: Boolean, perFrame: Int, ahead: Float, lift: Boolean = true): Bench {
+        TileStoreConfig.useSparseLayers = sparse
+        val b = Bench(700, 520, background = 0xFFF4F1EA.toInt())
+        val e = b.engine
+        val layer = e.layers.first()
+        b.session.inkForTest = true
+        b.session.predictAheadMs = ahead
+        // Something to paint on, over and into.
+        b.use(preset("marker", 90f).copy(pressureSize = 0f, flow = 1f), 0xFF3F7CAC.toInt())
+        b.play(hand(200, at = wave(120f, 180f, 560f, 10f, 1f)), 4)
+        val ink = 0xFFB4322A.toInt()
+        when (case) {
+            "pen" -> b.use(preset("studio-pen", 22f), ink)
+            "pencil" -> b.use(preset("pencil-hb", 12f), ink)
+            "airbrush" -> b.use(preset("hard-airbrush", 80f), ink)
+            "charcoal" -> b.use(preset("charcoal-stick", 40f), ink)
+            "eraser" -> b.use(preset("eraser-hard", 34f), ink)
+            "half-opacity" -> b.use(preset("studio-pen", 40f).copy(opacity = 0.5f), ink)
+            "alpha-lock" -> { b.use(preset("studio-pen", 50f), ink); layer.alphaLock = true }
+            "mask" -> { b.use(preset("studio-pen", 40f), 0xFF000000.toInt()); e.addMask(layer); layer.editMask = true }
+            "selection" -> {
+                b.use(preset("studio-pen", 40f), ink)
+                val p = android.graphics.Path().apply { addOval(160f, 90f, 520f, 330f, android.graphics.Path.Direction.CW) }
+                e.setSelection(android.graphics.Region().apply { setPath(p, android.graphics.Region(0, 0, 700, 520)) })
+            }
+            "symmetry" -> { b.use(preset("brush-pen", 22f), ink); e.symmetryX = true; e.symmetryY = true; e.symmetryXPos = 350f; e.symmetryYPos = 260f; e.symmetryLocked = true }
+            "radial" -> { b.use(preset("flat-nib", 22f), ink); e.symmetryRadial = 6; e.symmetryMirror = true; e.symmetryXPos = 350f; e.symmetryYPos = 260f; e.symmetryLocked = true }
+            "pattern" -> { b.use(preset("studio-pen", 40f), ink); e.patternMode = 2 }
+            "assist" -> { b.use(preset("studio-pen", 22f), ink); b.session.assist = 0.6f }
+            "real-paint" -> b.use(preset("rp-oil-round", 44f), ink)
+            "watercolour" -> b.use(preset("watercolor-round", 44f), ink)
+            "smudge" -> b.use(preset("smudge", 44f), ink)
+            "tilt-shade" -> b.use(preset("graphite-shade", 60f), ink)
+            "tap" -> b.use(preset("studio-pen", 30f), ink)
+            "zoomed-out" -> { b.use(preset("studio-pen", 120f), ink) }
+        }
+        if (case == "tap") {
+            b.play(listOf(Sample(300f, 200f, 0.6f, 0.2f, 0f, 1_000_000_000L)), perFrame, lift)
+        } else {
+            b.play(hand(420, at = wave(60f, 210f, 620f, 120f, 1.5f)), perFrame)
+            b.play(hand(80, seed = 9, flick = true) { t -> floatArrayOf(200f + 330f * t, 420f - 330f * t) }, perFrame, lift)
+        }
+        return b
+    }
+
+    fun test(app: YumeApp): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        val out = StringBuilder()
+        try {
+            for (case in cases) {
+                val res = ArrayList<String>()
+                fun check(ok: Boolean, what: String) { if (!ok) res.add(what) }
+                val one = paint(case, sparse = true, perFrame = 1, ahead = 0f)
+                val a = one.pixels()
+                // However the samples fell into frames, and whatever was
+                // drawn ahead of the pen, the finished stroke is the same.
+                val whole = paint(case, sparse = true, perFrame = 1000, ahead = 0f).pixels()
+                val guessed = paint(case, sparse = true, perFrame = 3, ahead = 14f).pixels()
+                diff(a, whole).let { (n, w) -> check(n == 0, "frames change it: $n px by up to $w") }
+                diff(a, guessed).let { (n, w) -> check(n == 0, "prediction leaves a trace: $n px by up to $w") }
+                val dense = paint(case, sparse = false, perFrame = 2, ahead = 14f).pixels()
+                val (dn, dw) = diff(a, dense)
+                // Undo and redo, and a stroke that turns into a gesture.
+                val before = paintedBefore(case)
+                one.session.undo(); one.session.runCommands(); one.session.runInput()
+                if (case != "tap") { one.session.undo(); one.session.runCommands(); one.session.runInput() }
+                diff(before, one.pixels()).let { (n, w) -> check(n == 0, "undo leaves $n px by up to $w") }
+                one.session.redo(); one.session.runCommands(); one.session.runInput()
+                if (case != "tap") { one.session.redo(); one.session.runCommands(); one.session.runInput() }
+                diff(a, one.pixels()).let { (n, w) -> check(n == 0, "redo differs in $n px by up to $w") }
+                val gone = paint(case, sparse = true, perFrame = 3, ahead = 14f, lift = false)
+                gone.session.pushInput(InputEvent.CancelStroke)
+                gone.session.runInput()
+                if (case != "tap") { gone.session.undo(); gone.session.runCommands(); gone.session.runInput() }
+                diff(before, gone.pixels()).let { (n, w) -> check(n == 0, "a cancelled stroke leaves $n px by up to $w") }
+                val drew = diff(a, before).first
+                check(drew > 50 || case == "mask", "nothing drawn ($drew px)")
+                val soft = case == "real-paint" || case == "watercolour" || case == "smudge" || case == "selection"
+                check(dw <= if (soft) 40 else 1, "tiled and dense differ: $dn px by up to $dw")
+                out.append("inktest %-12s %s %s dense:%d/%d%s\n".format(case, if (res.isEmpty()) "PASS" else "FAIL", crc(a), dn, dw, if (res.isEmpty()) "" else " " + res.joinToString("; ")))
+                if (res.isNotEmpty()) {
+                    for ((k, px) in listOf(a, whole, dense).withIndex()) {
+                        save(app, "inktest-$case-$k.png", Bitmap.createBitmap(px, 700, 520, Bitmap.Config.ARGB_8888))
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "inktest failed", t)
+            out.append("inktest: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /** The canvas of [case] before its own strokes. */
+    private fun paintedBefore(case: String): IntArray {
+        val b = paint(case, sparse = true, perFrame = 1000, ahead = 0f)
+        repeat(if (case == "tap") 1 else 2) { b.session.undo(); b.session.runCommands(); b.session.runInput() }
+        val alt = b.pixels()
+        // Undo itself is checked against a canvas that never had the strokes.
+        TileStoreConfig.useSparseLayers = true
+        val clean = Bench(700, 520, background = 0xFFF4F1EA.toInt())
+        clean.session.inkForTest = true
+        clean.use(preset("marker", 90f).copy(pressureSize = 0f, flow = 1f), 0xFF3F7CAC.toInt())
+        clean.play(hand(200, at = wave(120f, 180f, 560f, 10f, 1f)), 4)
+        val px = clean.pixels()
+        return if (diff(px, alt).first == 0) px else px.also { Log.w(TAG, "$case: undo is not clean") }
+    }
+
+    /** Every built-in brush at its own size: painted as coverage or dab by dab, and what a fast pen costs. */
+    fun which(): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        val out = StringBuilder()
+        var ink = 0
+        try {
+            for (p in BrushLibrary.defaults) {
+                val b = Bench(1600, 1200)
+                b.session.inkForTest = true
+                b.session.predictAheadMs = 0f
+                b.use(p, 0xFF7A3B2E.toInt())
+                b.play(hand(100, at = wave(300f, 600f, 1300f, 60f, 1f)), 2)
+                val s = hand(300, at = loops(700f, 600f, 900f, 400f, 1))
+                val d = s.first()
+                b.session.pushInput(InputEvent.Down(0, d.x, d.y, d.p, d.tilt, true, false, d.ori, d.t))
+                b.session.runInput()
+                val how = b.session.strokeIsInk
+                if (how) ink++
+                val t0 = System.nanoTime()
+                var i = 1
+                while (i + 1 < s.size) {
+                    val q = s.subList(i, i + 2)
+                    b.session.pushInput(InputEvent.Move(0, FloatArray(2) { q[it].x }, FloatArray(2) { q[it].y }, FloatArray(2) { q[it].p },
+                        0.3f, 0.6f, LongArray(2) { q[it].t }, FloatArray(8) { k -> val v = q[k / 4]; when (k % 4) { 0 -> v.x; 1 -> v.y; 2 -> v.tilt; else -> v.ori } }))
+                    b.session.runInput()
+                    b.engine.flush()
+                    i += 2
+                }
+                val ms = (System.nanoTime() - t0) / 1e6 / 0.3
+                b.session.pushInput(InputEvent.Up(0))
+                b.session.runInput()
+                out.append("inkwhich %-22s %4d px %-6s 1 s of pen paints in %5.0f ms%s\n".format(p.id, p.size.toInt(), if (how) "ink" else "dabs", ms, if (ms > 800) " SLOW" else ""))
+            }
+            out.append("inkwhich: $ink of ${BrushLibrary.defaults.size} brushes paint as ink\n")
+        } catch (t: Throwable) {
+            Log.e(TAG, "inkwhich failed", t)
+            out.append("inkwhich: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /** Time to paint one second of a fast pen, per brush: before and now. */
+    fun bench(): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        val out = StringBuilder()
+        try {
+            for ((id, size) in listOf("fine-liner" to 4f, "pencil-hb" to 8f, "studio-pen" to 24f, "studio-pen" to 67f, "charcoal-stick" to 40f, "graphite-shade" to 70f, "hard-airbrush" to 200f, "studio-pen" to 500f)) {
+                val t = FloatArray(2)
+                val worst = FloatArray(2)
+                for (live in listOf(false, true)) {
+                    val b = Bench(2400, 1800)
+                    b.session.inkForTest = live
+                    b.use(preset(id, size), 0xFF202020.toInt())
+                    // One second round and round, about 5000 px.
+                    val s = hand(1000, at = loops(900f, 900f, 1500f, 500f, 3))
+                    for (pass in 0..1) {
+                        val d = s.first()
+                        b.session.pushInput(InputEvent.Down(0, d.x, d.y, d.p, d.tilt, true, false, d.ori, d.t))
+                        b.session.runInput()
+                        var i = 1
+                        var total = 0L
+                        var most = 0L
+                        while (i + 1 < s.size) {
+                            val part = s.subList(i, i + 2)
+                            val t0 = System.nanoTime()
+                            b.session.pushInput(InputEvent.Move(0, FloatArray(2) { part[it].x }, FloatArray(2) { part[it].y }, FloatArray(2) { part[it].p },
+                                0.3f, 0.6f, LongArray(2) { part[it].t }, FloatArray(8) { k -> val q = part[k / 4]; when (k % 4) { 0 -> q.x; 1 -> q.y; 2 -> q.tilt; else -> q.ori } }))
+                            b.session.runInput()
+                            b.engine.flush()
+                            val dt = System.nanoTime() - t0
+                            total += dt
+                            if (i > 20) most = max(most, dt)
+                            i += 2
+                        }
+                        b.session.pushInput(InputEvent.Up(0))
+                        b.session.runInput()
+                        t[if (live) 1 else 0] = total / 1e6f
+                        worst[if (live) 1 else 0] = most / 1e6f
+                    }
+                }
+                out.append("inkbench %-15s %4d px: 1 s of pen paints in %6.0f ms before, %5.0f ms now; worst frame %5.1f -> %4.1f ms\n".format(id, size.toInt(), t[0], t[1], worst[0], worst[1]))
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "inkbench failed", t)
+            out.append("inkbench: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+}

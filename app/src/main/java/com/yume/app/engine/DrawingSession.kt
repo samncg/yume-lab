@@ -783,7 +783,9 @@ class DrawingSession(
                 inputs.add(
                     InputEvent.Move(
                         event.pointerId, floatArrayOf(event.xs[i]), floatArrayOf(event.ys[i]),
-                        floatArrayOf(event.pressures[i]), event.tilt, event.orientation
+                        floatArrayOf(event.pressures[i]), event.tilt, event.orientation,
+                        event.times?.let { t -> longArrayOf(t[i]) },
+                        event.pen?.copyOfRange(i * 4, i * 4 + 4)
                     )
                 )
             }
@@ -957,6 +959,8 @@ class DrawingSession(
         lastInX = x1
         lastInY = y1
         if (event.xs.size != 1 || !strokeInProgress || x0.isNaN() || !painter.isActive) return event
+        // Painted from the pen's own samples: the painter stops for a frame by itself.
+        if (painter.pathOn) return event
         // The stroke's own brush: the tool may have changed since it started.
         val preset = strokePreset ?: return event
         // Screen px per piece: about four dabs at the brush's full size.
@@ -1020,6 +1024,7 @@ class DrawingSession(
             repeat(before) { inputs.poll()?.let { prefix.add(it) } }
             inputs.poll() // the gesture (only this thread takes from the queue)
             val inverseBefore = android.graphics.Matrix().also { view.matrix.invert(it) }
+            val scaleBefore = view.scale
             handle(gesture)
             changed = true
             val pt = FloatArray(2)
@@ -1045,9 +1050,18 @@ class DrawingSession(
                             xs[i] = pt[0]
                             ys[i] = pt[1]
                         }
-                        e.copy(xs = xs, ys = ys)
+                        val pen = e.pen?.copyOf()
+                        if (pen != null) for (i in xs.indices) {
+                            carry(pen[i * 4], pen[i * 4 + 1])
+                            pen[i * 4] = pt[0]
+                            pen[i * 4 + 1] = pt[1]
+                        }
+                        e.copy(xs = xs, ys = ys, pen = pen)
                     }
-                    is InputEvent.Down -> carry(e.x, e.y).let { e.copy(x = it[0], y = it[1]) }
+                    is InputEvent.Down -> carry(e.x, e.y).let {
+                        // Smoothed as it was drawn, not as it is seen now.
+                        e.copy(x = it[0], y = it[1], viewScale = if (e.viewScale > 0f) e.viewScale else scaleBefore)
+                    }
                     is InputEvent.Hover -> carry(e.x, e.y).let { e.copy(x = it[0], y = it[1]) }
                     else -> e
                 })
@@ -1066,8 +1080,16 @@ class DrawingSession(
         // Live painting may reuse resampled big tips (exact painting, as in
         // the harness, never does).
         painter.fastDabs = live || fastDabsForTest
+        painter.inkAllowed = live || inkForTest
         if (live) changed = hoistGestures()
         while (true) {
+            if (painter.pending) {
+                changed = true
+                if (!painter.layPending(if (live) start + budgetNs else Long.MAX_VALUE)) {
+                    backlogAt = android.os.SystemClock.uptimeMillis()
+                    break
+                }
+            }
             if (changed && System.nanoTime() - start > budgetNs && (inputs.isNotEmpty() || splitMoves.isNotEmpty())) {
                 // Still painting what the pen already drew.
                 backlogAt = android.os.SystemClock.uptimeMillis()
@@ -1093,8 +1115,19 @@ class DrawingSession(
                 if (timed) workSince = 0L
             }
         }
+        // The stroke's end, up to the pen, and what was painted, to the layer.
+        if (painter.present(predictAheadMs)) changed = true
         return changed
     }
+
+    /** How far ahead of the pen a live stroke is drawn (ms); 0 when prediction is off. */
+    @Volatile var predictAheadMs = 0f
+
+    /** The live stroke keeps up with the pen by itself: no preview is drawn over it. */
+    val strokeIsInk: Boolean get() = painter.inkOn
+
+    /** Harness: paint as the render loop does (see [StrokePainter.inkAllowed]). */
+    @Volatile var inkForTest = false
 
     fun publishIfNeeded(): Boolean {
         if (!stateDirty) return false
@@ -1160,7 +1193,10 @@ class DrawingSession(
                         setCloneSource(doc[0], doc[1])
                         onMessage?.invoke("Clone source set. Paint to copy from it; hold still to move it.")
                     }
-                    else -> beginStroke(doc[0], doc[1], event.pressure, event.tilt, event.eraserButton)
+                    else -> beginStroke(
+                        doc[0], doc[1], event.pressure, event.tilt, event.eraserButton,
+                        event.orientation, event.timeNs, event.viewScale
+                    )
                 }
                 true
             }
@@ -1285,11 +1321,20 @@ class DrawingSession(
                             strokeLastX = doc[0]
                             strokeLastY = doc[1]
                             recordStrokePoint(doc[0], doc[1], event.pressures[i])
-                            painter.orientation = event.orientation
+                            event.times?.let { InkTrace.painted(it[i]) }
+                            var tilt = event.tilt
+                            strokeOri = event.orientation
+                            strokeTime = event.times?.get(i) ?: 0L
+                            val pen = event.pen
+                            if (painter.pathOn && pen != null) {
+                                view.toDocument(pen[i * 4], pen[i * 4 + 1], doc)
+                                tilt = pen[i * 4 + 2]
+                                strokeOri = pen[i * 4 + 3]
+                            }
                             if (assistActive()) {
-                                assistedMove(doc[0], doc[1], event.pressures[i], event.tilt)
+                                assistedMove(doc[0], doc[1], event.pressures[i], tilt)
                             } else {
-                                painter.move(doc[0], doc[1], event.pressures[i], event.tilt)
+                                strokeTo(doc[0], doc[1], event.pressures[i], tilt)
                             }
                             changed = true
                         }
@@ -1655,7 +1700,7 @@ class DrawingSession(
             if (moved * view.scale < 14f) return
             val snaps = g.snapsFrom(strokeStartX, strokeStartY, 40f / view.scale.coerceAtLeast(1e-3f))
             if (snaps.isEmpty()) {
-                painter.move(x, y, pressure, tilt)
+                strokeTo(x, y, pressure, tilt)
                 return
             }
             val mx = (x - strokeStartX) / moved
@@ -1674,11 +1719,24 @@ class DrawingSession(
         }
         val sn = assistSnap
         if (sn == null) {
-            painter.move(x, y, pressure, tilt)
+            strokeTo(x, y, pressure, tilt)
             return
         }
         sn.project(x, y, assistTmp)
-        painter.move(assistTmp[0], assistTmp[1], pressure, tilt)
+        strokeTo(assistTmp[0], assistTmp[1], pressure, tilt)
+    }
+
+    private var strokeOri = 0f
+    private var strokeTime = 0L
+
+    /** The stroke goes on to ([x], [y]), at [strokeTime] with the pen at [strokeOri]. */
+    private fun strokeTo(x: Float, y: Float, pressure: Float, tilt: Float) {
+        if (painter.pathOn) {
+            painter.sample(x, y, pressure, tilt, strokeOri, strokeTime)
+        } else {
+            painter.orientation = strokeOri
+            painter.move(x, y, pressure, tilt)
+        }
     }
 
     fun setGuideMode(mode: GuideMode) = post {
@@ -1787,11 +1845,17 @@ class DrawingSession(
         y: Float,
         pressure: Float,
         tilt: Float,
-        eraserButton: Boolean
+        eraserButton: Boolean,
+        orientation: Float = 0f,
+        timeNs: Long = 0L,
+        drawnAtScale: Float = 0f
     ) {
         celForPainting()
         val layer = engine.activeLayer ?: return
-        if (!layer.shown) return
+        if (!layer.shown) {
+            onMessage?.invoke("This layer is hidden. Show it to draw on it.")
+            return
+        }
         if (!editable(layer)) return
         if (blockedByPreview() || blockedByText(layer)) return
 
@@ -1826,13 +1890,18 @@ class DrawingSession(
         painter.begin(
             layer, brush, color, x, y, pressure, tilt, assistStrength = assist,
             cloneOffset = if (cloning) floatArrayOf(cloneDx, cloneDy) else null,
-            cloneFromComposite = cloneAllLayers
+            cloneFromComposite = cloneAllLayers,
+            pen = if (painter.inkAllowed) StrokePainter.PenStart(
+                if (drawnAtScale > 0f) drawnAtScale else view.scale, timeNs,
+                com.yume.app.data.AppSettings.motionFiltering, orientation
+            ) else null
         )
         // No plain-ink preview for a painting brush: a flat line on top of
         // paint that mixes, streaks and fades shows something it will not be.
-        liveInk = if (brush.category == BrushCategory.Smudge || cloning || !brush.penLike) null
+        liveInk = if (brush.category == BrushCategory.Smudge || cloning || !brush.penLike || painter.inkOn) null
             else LiveInk(brush.category == BrushCategory.Eraser, color, brush.opacity)
         FrameLogger.strokeActive = true
+        InkTrace.begin()
         // Cache the layers below for the tiles this stroke touches, so a frame
         // composites the stroke instead of the whole stack.
         engine.beginStrokeCache()
@@ -2423,6 +2492,7 @@ class DrawingSession(
     }
 
     private fun endStroke() {
+        InkTrace.end()
         val layer = strokeLayer
         val brush = strokePreset
         val tileCapture = painter.tileCapture

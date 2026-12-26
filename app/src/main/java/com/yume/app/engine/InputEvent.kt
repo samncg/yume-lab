@@ -16,7 +16,11 @@ sealed interface InputEvent {
         val stylus: Boolean,
         val eraserButton: Boolean,
         /** Pen azimuth in radians (AXIS_ORIENTATION), for tilt-following stamps. */
-        val orientation: Float = 0f
+        val orientation: Float = 0f,
+        /** When the pen landed (ns, the uptime clock), or 0. */
+        val timeNs: Long = 0L,
+        /** The zoom the stroke was drawn at, where a gesture has changed it since; or 0. */
+        val viewScale: Float = 0f
     ) : InputEvent
 
     data class Move(
@@ -25,7 +29,15 @@ sealed interface InputEvent {
         val ys: FloatArray,
         val pressures: FloatArray,
         val tilt: Float,
-        val orientation: Float = 0f
+        val orientation: Float = 0f,
+        /** When each point was sampled (ns, the uptime clock), or null when it was not a pen or finger. */
+        val times: LongArray? = null,
+        /**
+         * The samples as the pen reported them, four numbers each: x, y (not
+         * steadied, as [xs] and [ys] are), tilt and orientation. Strokes are
+         * painted from these ([com.yume.app.input.InkPath]).
+         */
+        val pen: FloatArray? = null
     ) : InputEvent
 
     data class Up(val pointerId: Int) : InputEvent

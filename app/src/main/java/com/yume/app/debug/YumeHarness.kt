@@ -206,6 +206,14 @@ object YumeHarness {
                     out.append(PaintLab.check(app))
                 } else if (only == "paintbench") {
                     out.append(PaintLab.bench())
+                } else if (only == "inklab") {
+                    out.append(InkLab.lab(app))
+                } else if (only == "inktest") {
+                    out.append(InkLab.test(app))
+                } else if (only == "inkbench") {
+                    out.append(InkLab.bench())
+                } else if (only == "inkwhich") {
+                    out.append(InkLab.which())
                 } else if (only == "strokelab") {
                     out.append(PaintLab.strokes(app))
                 } else if (only == "bleedtest") {
