@@ -42,7 +42,22 @@ class StrokePainter(private val engine: DrawingEngine) {
     }
     private val stampRect = Rect()
     private val dart = RectF()
-    private var random = Random(0x5EED5EED)
+    private var random: Random = Random(0x5EED5EED)
+    private val exactDice = random
+    /** For live strokes, whose end may be painted twice: the same throws come again. */
+    private val liveDice = Dice()
+
+    private class Dice : Random() {
+        var state = 0x5EED5EEDL
+        override fun nextBits(bitCount: Int): Int {
+            state += -0x61c8864680b583ebL
+            var z = state
+            z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+            z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L
+            z = z xor (z ushr 31)
+            return ((z ushr 32).toInt() ushr (32 - bitCount)) and (-bitCount shr 31)
+        }
+    }
 
     // Smudge machinery: sample the pixels under the previous stamp, mask them to
     // the dab shape, and stamp them at the current position. That drags real
@@ -322,6 +337,7 @@ class StrokePainter(private val engine: DrawingEngine) {
     private var startPending = false
     /** Pen speed in px per input sample, smoothed: how hard the lift flicks. */
     private var moveSpeed = 0f
+    private var waitsForDirection = false
     /** This stroke's tip is mirrored (variety). */
     private var strokeFlip = false
     /** This stroke's tip angle offset in degrees (variety). */
@@ -398,6 +414,7 @@ class StrokePainter(private val engine: DrawingEngine) {
         dropLive()
         layer = target
         preset = brush
+        random = if (pen != null) liveDice else exactDice
         clone = cloneOffset != null
         cloneDx = cloneOffset?.get(0) ?: 0f
         cloneDy = cloneOffset?.get(1) ?: 0f
@@ -432,6 +449,10 @@ class StrokePainter(private val engine: DrawingEngine) {
         }
         moveSpeed = 0f
         tipEvolving = false
+        body = BrushBody.of(brush)
+        touchAll()
+        lifting = false
+        closeLen = 0f
         strokeTravel = 0f
         tipTravel = 0f
         if (v > 0f) dab?.let { base -> varyTip(base, brush, v)?.let { dab = it } }
@@ -582,6 +603,10 @@ class StrokePainter(private val engine: DrawingEngine) {
             landedX = x
             landedY = y
             resting = true
+            spread = pressure
+            tipAngle = 0f
+            val shaped = brush.shapeId.isNotEmpty() && !brush.shapeId.startsWith("yume-")
+            swingsHalf = !shaped
         }
 
         // A tip that turns with the stroke has no direction yet: stamped now it
@@ -589,10 +614,16 @@ class StrokePainter(private val engine: DrawingEngine) {
         // it about into a scatter of dabs. It is laid once the pen has moved.
         startPending = brush.rotationMode == 1 && !brush.penLike &&
             (brush.taperOut > 0f || brush.variety > 0f)
+        // A live stroke waits to see whether it is a line, which starts thin,
+        // or a dot (shown meanwhile by [layTail]).
+        waitsForDirection = startPending
+        if (pathOn && startTaper && brush.spacing < 0.5f && brush.sprayCount <= 1) startPending = true
         if (!startPending) stampAt(x, y, sizeFor(pressure, tilt), alphaFor(pressure, tilt))
         surface.flush()
         flushDual()
         if (inkOn) ink.flush()
+        marks = 0
+        if (pathOn && inkOn && body.closes > 0f && startTaper) mark()
     }
 
     // --------------------------------------------------------- live strokes
@@ -639,7 +670,228 @@ class StrokePainter(private val engine: DrawingEngine) {
     private var restPoints = 0
     private var peakP = 0f
     private var tailing = false
-    /** The next stamp is a dot, not the start of a line: no taper. */
+
+    // ------------------------------------------------- how the tip behaves
+
+    private var body = BrushBody.of(BrushPreset("", "", BrushCategory.Brush))
+    /** Pressure as the hairs show it: they spread at once, and draw together slowly. */
+    private var spread = 1f
+    /** Which way a flat tip points. It swings round behind the hand. */
+    private var tipAngle = 0f
+    /** Turned half round the tip looks the same, so it never swings further than it has to. */
+    private var swingsHalf = true
+
+    /** Everything about the painted line that changes from dab to dab. */
+    private class Place {
+        val f = FloatArray(19)
+        var startPending = false
+        var resting = false
+        var restPoints = 0
+        var dice = 0L
+        /** The pen points laid since. */
+        val held = InkPoints()
+    }
+
+    private val tailPlace = Place()
+    // The last two places the line can be taken back to, to close it as the pen lifts.
+    private var newMark = Place()
+    private var oldMark = Place()
+    private var marks = 0
+    private val again = InkPoints()
+
+    private fun keep(p: Place) {
+        val f = p.f
+        f[0] = lastX; f[1] = lastY; f[2] = distanceSinceStamp
+        f[3] = pressure; f[4] = rawPressure; f[5] = pathP; f[6] = tilt; f[7] = orientation
+        f[8] = travel; f[9] = strokeTravel; f[10] = travelAngle; f[11] = speed
+        f[12] = lastStampSize; f[13] = lastStampAlpha; f[14] = lastStampX; f[15] = lastStampY
+        f[16] = peakP; f[17] = spread; f[18] = tipAngle
+        p.startPending = startPending
+        p.resting = resting
+        p.restPoints = restPoints
+        p.dice = liveDice.state
+    }
+
+    private fun goBack(p: Place) {
+        val f = p.f
+        lastX = f[0]; lastY = f[1]; distanceSinceStamp = f[2]
+        pressure = f[3]; rawPressure = f[4]; pathP = f[5]; tilt = f[6]; orientation = f[7]
+        travel = f[8]; strokeTravel = f[9]; travelAngle = f[10]; speed = f[11]
+        lastStampSize = f[12]; lastStampAlpha = f[13]; lastStampX = f[14]; lastStampY = f[15]
+        peakP = f[16]; spread = f[17]; tipAngle = f[18]
+        startPending = p.startPending
+        resting = p.resting
+        restPoints = p.restPoints
+        liveDice.state = p.dice
+    }
+
+    /** From here the line can be painted again; the place before this one is kept too. */
+    private fun mark() {
+        val o = oldMark
+        oldMark = newMark
+        newMark = o
+        keep(newMark)
+        newMark.held.clear()
+        marks = min(2, marks + 1)
+        ink.mark()
+    }
+
+    /** The longest stretch at the end that may be painted again, document px. */
+    private fun closeReach(width: Float): Float = min(width * body.closing(1f), CLOSE_MAX / pathScale)
+
+    // The end of a stroke that is being closed: how long the closing stretch
+    // is (0 = not closing), what is left of the line, and the width it began with.
+    private var closeLen = 0f
+    private var closeLeft = 0f
+    private var closeAfter = 0f
+    private var closeQuick = 0f
+    private var closeSize = 0f
+    private var closeTo = 1f
+
+    /** The share of its width the closing tip still has. */
+    private fun closing(): Float = closeTo + (1f - closeTo) * BrushBody.close(closeLeft / closeLen, closeQuick)
+
+    /**
+     * The last of the line, with the tip closing toward the end. A pen leaves
+     * the glass in a few milliseconds, at almost full pressure; the point a
+     * brush draws out as it is lifted has to be put into the line already
+     * painted, so its end is taken back and painted again.
+     */
+    private fun layClosing(quick: Float) {
+        var rest = 0f
+        var px = lastX
+        var py = lastY
+        for (i in pointsLaid until points.size) {
+            val x = points.x(i) / pathScale
+            val y = points.y(i) / pathScale
+            rest += hypot(x - px, y - py)
+            px = x
+            py = y
+        }
+        val width = max(lastStampSize, max(newMark.f[12], if (marks > 1) oldMark.f[12] else 0f))
+        val len = min(
+            min(width * body.closing(quick), CLOSE_MAX / pathScale),
+            // A dab of a stroke opens and closes: a leaf, not half of one.
+            (strokeTravel + rest) * 0.62f
+        )
+        if (len * pathScale < 1.5f) {
+            layPending()
+            return
+        }
+        val toOld = marks > 1 && strokeTravel + rest - newMark.f[9] < len
+        val from = (if (toOld) oldMark else newMark).f[9]
+        again.clear()
+        if (toOld) again.addAll(oldMark.held)
+        again.addAll(newMark.held)
+        again.addAll(points, pointsLaid)
+        points.clear()
+        pointsLaid = 0
+        ink.rollBack(toOld)
+        goBack(if (toOld) oldMark else newMark)
+        marks = 0
+        var left = 0f
+        px = lastX
+        py = lastY
+        for (i in 0 until again.size) {
+            val x = again.x(i) / pathScale
+            val y = again.y(i) / pathScale
+            left += hypot(x - px, y - py)
+            px = x
+            py = y
+        }
+        closeQuick = quick
+        closeSize = 0f
+        closeTo = 1f
+        closeLeft = left
+        // (From where it can be painted again, unless that is the very start.)
+        closeLen = if (from > 0f) min(len, left) else len
+        for (i in 0 until again.size) {
+            val x = again.x(i) / pathScale
+            val y = again.y(i) / pathScale
+            left -= hypot(x - lastX, y - lastY)
+            closeAfter = max(0f, left)
+            layTo(x, y, again.p(i), again.tilt(i), again.ori(i))
+        }
+        closeLen = 0f
+        again.clear()
+    }
+
+    /** The hairs follow the pen's pressure over the next [step] of the line. */
+    private fun bend(step: Float) {
+        val want = mapPressure(pathP)
+        if (body.hair > 0f) {
+            val over = max(1f, sizeFor(want, tilt)) * body.hair * (if (want > spread) 0.2f else 0.5f)
+            spread += (want - spread) * (1f - kotlin.math.exp(-step / over))
+        } else {
+            spread = want
+        }
+        pressure = spread
+    }
+
+    /** How far a flat tip still has to turn, in degrees. */
+    private fun toSwing(): Float {
+        val d = travelAngle - tipAngle
+        val turn = if (swingsHalf) 180f else 360f
+        return d - turn * kotlin.math.round(d / turn)
+    }
+
+    /** A flat tip turns toward the way it is drawn over about half its width. */
+    private fun swing(step: Float, size: Float) {
+        tipAngle += toSwing() * (1f - kotlin.math.exp(-step / max(1f, size * 0.35f)))
+    }
+
+    // Which hairs of a flat tip touch the paper, as it lands and as it lifts.
+    private val tipTouch = FloatArray(TIP_BINS) { 1f }
+    private var touchesAll = true
+    private var lifting = false
+    private var mixTouch = FloatArray(0)
+
+    private fun touchAll() {
+        if (!touchesAll) tipTouch.fill(1f)
+        touchesAll = true
+    }
+
+    /**
+     * The hairs come down one after the other over the first part of the
+     * stroke ([landed], in brush widths) and leave the same way ([gone], 0..1
+     * of the way off), the outer ones last and first: the ends of the stroke
+     * are as uneven as the hairs are, not the outline of a stamp.
+     */
+    private fun touchHairs(landed: Float, gone: Float) {
+        touchesAll = landed >= LAND_SPAN && gone <= 0f
+        if (touchesAll) {
+            tipTouch.fill(1f)
+            return
+        }
+        for (b in 0 until TIP_BINS) {
+            val u = (b + 0.5f) / TIP_BINS
+            val side = kotlin.math.abs(u - 0.5f) * 2f
+            if (gone > 0f) {
+                val n = 0.55f * streakNoise(tipSeed + 911, u * tipBands * 1.1f) + 0.45f * streakNoise(tipSeed + 517, u * tipBands * 3.1f)
+                val leaves = (0.1f + 1.15f * n - 0.3f * side * side).coerceIn(0.04f, 1f)
+                tipTouch[b] = ((leaves - gone) / 0.07f + 0.5f).coerceIn(0f, 1f)
+            } else {
+                val n = 0.55f * streakNoise(tipSeed + 311, u * tipBands * 0.8f) + 0.45f * streakNoise(tipSeed + 133, u * tipBands * 2.3f)
+                val lands = LAND_SPAN * (0.72f * n * n + 0.2f * side * side)
+                tipTouch[b] = ((landed - lands) / 0.05f + 0.5f).coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    /** Hands the touching hairs to the mixer. */
+    private fun mixTouches() {
+        if (!mixOn || mixBin.size != mixN * mixN) return
+        if (touchesAll) {
+            mixer.setTouching(null)
+            return
+        }
+        if (mixTouch.size != mixBin.size) mixTouch = FloatArray(mixBin.size)
+        for (i in mixBin.indices) mixTouch[i] = tipTouch[mixBin[i]]
+        mixer.setTouching(mixTouch)
+    }
+
+    /**
+     * The next stamp is a dot, not the start of a line: no taper. */
     private var dotting = false
 
     /** Part of the line is smoothed but not painted yet. */
@@ -716,6 +968,10 @@ class StrokePainter(private val engine: DrawingEngine) {
             } else {
                 layTo(x, y, points.p(i), points.tilt(i), points.ori(i))
                 pointsLaid++
+                if (marks > 0) {
+                    newMark.held.addAll(points, i, 1)
+                    if (strokeTravel - newMark.f[9] > closeReach(max(lastStampSize, newMark.f[12]))) mark()
+                }
             }
             if (pointsLaid < points.size && System.nanoTime() > deadline) {
                 surface.flush()
@@ -747,17 +1003,23 @@ class StrokePainter(private val engine: DrawingEngine) {
             if (resting) {
                 val room = max(3f / pathScale, sizeFor(mapPressure(p), tiltTo) * 0.2f)
                 if (hypot(x - landedX, y - landedY) > room) resting = false
-                else if (!startPending && ++restPoints > REST_POINTS) dot(p, tiltTo)
+                else if (!waitsForDirection && ++restPoints > REST_POINTS) {
+                    startPending = false
+                    dot(p, tiltTo)
+                }
             }
         }
-        if (startPending && dist < max(2f, sizeFor(mapPressure(p), tiltTo) * 0.3f)) return
+        if (startPending && dist < (if (waitsForDirection) max(2f, sizeFor(mapPressure(p), tiltTo) * 0.3f) else 1.2f / pathScale)) return
         val p0 = pathP
         val t0 = tilt
         val o0 = orientation
         if (dist > 0.01f) travelAngle = Math.toDegrees(kotlin.math.atan2(dy, dx).toDouble()).toFloat()
         if (startPending) {
             startPending = false
+            tipAngle = travelAngle
             pressure = mapPressure(p)
+            spread = pressure
+            if (body.row && tipEvolving) evolveTip(sizeFor(pressure, tiltTo), force = true)
             stampAt(x0, y0, sizeFor(pressure, tiltTo), alphaFor(pressure, tiltTo))
         }
         val spacing = when {
@@ -768,8 +1030,12 @@ class StrokePainter(private val engine: DrawingEngine) {
         var done = 0f
         var guard = 0
         while (guard++ < 8192) {
-            val size = sizeFor(mapPressure(pathP), tilt)
-            val step = max(if (inkOn) min(0.8f, max(0.25f, size * 0.25f)) else 0.8f, size * spacing)
+            if (closeLen > 0f) closeLeft = closeAfter + dist - done
+            // As wide as it will be drawn: a narrow tip needs its dabs closer.
+            val size = drawn(sizeFor(if (body.hair > 0f) spread else mapPressure(pathP), tilt))
+            // Swinging round, the outer hairs go much further than the middle.
+            val apart = if (body.row) spacing / (1f + kotlin.math.abs(toSwing()) * 0.035f) else spacing
+            val step = max(if (inkOn) min(0.8f, max(0.25f, size * 0.25f)) else 0.8f, size * apart)
             val need = max(0f, step - distanceSinceStamp)
             if (done + need > dist) {
                 distanceSinceStamp += dist - done
@@ -784,16 +1050,18 @@ class StrokePainter(private val engine: DrawingEngine) {
             tilt = t0 + (tiltTo - t0) * f
             orientation = o0 + (oriTo - o0) * f
             if (velocityOn) speed += (speedNow - speed) * 0.15f
-            pressure = mapPressure(pathP)
+            bend(step)
             rawPressure = pressure
             val sized = sizeFor(pressure, tilt)
+            if (closeLen > 0f) closeLeft = closeAfter + dist - done
+            if (body.row) swing(step, sized)
             evolveTip(sized)
             stampAt(x0 + dx * f, y0 + dy * f, sized, alphaFor(pressure, tilt))
         }
         pathP = p
         tilt = tiltTo
         orientation = oriTo
-        pressure = mapPressure(p)
+        pressure = if (body.hair > 0f) spread else mapPressure(p)
         rawPressure = pressure
         lastX = x
         lastY = y
@@ -804,7 +1072,20 @@ class StrokePainter(private val engine: DrawingEngine) {
         val sized = sizeFor(mapPressure(p), tiltNow)
         if (sized <= liveSize * 1.04f) return
         dotting = true
-        stampAt(landedX, landedY, sized, alphaFor(mapPressure(p), tiltNow))
+        val alpha = alphaFor(mapPressure(p), tiltNow)
+        if (body.pointed) {
+            // Laid on its side, the brush leaves a drop: its point shows
+            // where the pen points, up and to the left for a right hand.
+            val a = if (tiltNow > 0.08f) orientation else -0.785f
+            val ux = kotlin.math.sin(a)
+            val uy = -kotlin.math.cos(a)
+            for (k in DROP downTo 1) {
+                val f = k / DROP.toFloat()
+                stampAt(landedX + ux * sized * 0.62f * f, landedY + uy * sized * 0.62f * f, sized * (1f - 0.7f * f * f - 0.08f * f), alpha)
+            }
+        }
+        // As dark as a line is, not as a single touch.
+        repeat(if (body.closes > 0f) 3 else 1) { stampAt(landedX, landedY, sized, alpha) }
         dotting = false
     }
 
@@ -836,17 +1117,17 @@ class StrokePainter(private val engine: DrawingEngine) {
     private fun layTail(aheadMs: Float) {
         path.tail(tailPoints, aheadMs)
         if (tailPoints.size == 0) return
-        val sx = lastX; val sy = lastY; val sd = distanceSinceStamp
-        val sp = pressure; val sr = rawPressure; val spp = pathP; val st = tilt; val so = orientation
-        val str = travel; val sst = strokeTravel; val sa = travelAngle; val ss = speed
-        val sls = lastStampSize; val sla = lastStampAlpha; val sq = startPending
-        val slx = lastStampX; val sly = lastStampY
+        keep(tailPlace)
         // Its own dice: what is drawn ahead must not change what is painted.
         val dice = random
         random = Random(7)
         val slive = liveSize
         tailing = true
         ink.beginTail()
+        if (startPending && resting && !waitsForDirection) {
+            liveSize = 0f
+            dot(peakP, tilt)
+        }
         for (i in 0 until tailPoints.size) {
             layTo(
                 tailPoints.x(i) / pathScale, tailPoints.y(i) / pathScale,
@@ -857,11 +1138,7 @@ class StrokePainter(private val engine: DrawingEngine) {
         tailing = false
         liveSize = slive
         random = dice
-        lastX = sx; lastY = sy; distanceSinceStamp = sd
-        pressure = sp; rawPressure = sr; pathP = spp; tilt = st; orientation = so
-        travel = str; strokeTravel = sst; travelAngle = sa; speed = ss
-        lastStampSize = sls; lastStampAlpha = sla; startPending = sq
-        lastStampX = slx; lastStampY = sly
+        goBack(tailPlace)
     }
 
     fun move(x: Float, y: Float, pressureIn: Float, tiltIn: Float) {
@@ -971,23 +1248,39 @@ class StrokePainter(private val engine: DrawingEngine) {
         lastY = smoothY
     }
 
-    fun end() {
+    /** The pen lifted, at [tNs] (its samples' clock) or 0. */
+    fun end(tNs: Long = 0L) {
         if (!isActive) return
+        var closed = false
         // Assist and streamline both lag behind the input; close the gap so the
         // stroke always reaches the point where the user lifted the pen.
         val brush = preset
         if (pathOn && brush != null) {
             if (inkOn) ink.retractTail()
+            // Whether it is a line or a dot shows once all of it is laid.
+            layPending()
             // The line runs on to where the pen left; a quick one tapers out,
             // unless the brush has its own way of lifting off.
-            val lifts = brush.taperOut > 0f && !brush.penLike
-            path.finish(points, flick = !lifts && (brush.pressureSize > 0.05f || brush.pressureOpacity > 0.05f))
-            layPending()
+            liftSpeed = path.liftSpeed(tNs)
+            liftP = path.pressure
+            closed = marks > 0 && !resting
+            val lifts = !closed && (brush.taperOut > 0f && !brush.penLike || !inkOn && body.hair > 0f)
+            path.finish(
+                points,
+                flick = liftSpeed > 0f && !lifts && (brush.pressureSize > 0.05f || brush.pressureOpacity > 0.05f),
+                fade = !closed
+            )
+            if (closed) layClosing(quickness()) else layPending()
         }
         if (brush != null && startPending) {
             // A tap: the pen never moved far enough to have a direction.
             startPending = false
-            stampAt(lastX, lastY, sizeFor(pressure, tilt), alphaFor(pressure, tilt))
+            if (!touchesAll) { touchAll(); mixTouches() }
+            if (!pathOn) stampAt(lastX, lastY, sizeFor(pressure, tilt), alphaFor(pressure, tilt))
+            else {
+                liveSize = 0f
+                dot(peakP, tilt)
+            }
         } else if (pathOn && resting) {
             // A tap leaves a dot as big as it was pressed.
             dot(peakP, tilt)
@@ -1017,7 +1310,11 @@ class StrokePainter(private val engine: DrawingEngine) {
                 }
                 stampTaper(lastX, lastY, lastRawX, lastRawY, fromSize, endSize, fromAlpha, endAlpha)
             }
-            if (brush.taperOut > 0f && !brush.penLike && lastStampSize > 0f) liftTail(brush, endX, endY)
+            if (pathOn && !inkOn && body.hair > 0f && lastStampSize > 0f) {
+                if (!resting) liftOff(brush, endX, endY)
+            } else if (brush.taperOut > 0f && !brush.penLike && lastStampSize > 0f && !closed && !(pathOn && resting)) {
+                liftTail(brush, endX, endY)
+            }
         }
         surface.flush()
         surface.drop()
@@ -1042,6 +1339,56 @@ class StrokePainter(private val engine: DrawingEngine) {
         clearTipCache()
         strokeOpacity = 1f
         // tileCapture deliberately survives: the session turns it into a patch.
+    }
+
+    /**
+     * How a brush that paints into the canvas leaves it (live strokes): it
+     * moves on the way the hand was going while its tip draws together, or,
+     * a flat one, while its hairs come off one after the other.
+     */
+    private fun liftOff(brush: BrushPreset, x: Float, y: Float) {
+        val size0 = lastStampSize
+        val alpha0 = lastStampAlpha
+        val quick = quickness()
+        val row = body.row && tipEvolving
+        val lift = if (body.pointed) 1f else if (brush.taperOut > 0f) brush.taperOut.coerceIn(0f, 1f) else 0.8f
+        val len = lift * size0 * (if (row) 0.3f + 0.75f * quick else 0.2f + 1.0f * quick)
+        if (len < 1.5f) return
+        val way = path.heading().let { if (it.isNaN()) travelAngle else it }
+        val a = Math.toRadians(way.toDouble())
+        val ux = kotlin.math.cos(a).toFloat()
+        val uy = kotlin.math.sin(a).toFloat()
+        val spacing = max(0.03f, if (brush.bleeds) max(0.1f, brush.spacing) else brush.spacing)
+        val narrow = if (row) 0.9f else 1f - (if (body.pointed) 0.95f else 0.75f) * (0.2f + 0.8f * quick)
+        // Oils stop where the hairs do; a wash runs dry.
+        val thin = if (row) 0.55f else if (body.pointed) 0.8f else if (brush.realPaint) 0.45f else 0.02f
+        lifting = true
+        var t = max(0.8f, size0 * spacing)
+        var guard = 0
+        while (t <= len && guard++ < 512) {
+            val f = t / len
+            val size = size0 * (1f + (narrow - 1f) * (if (row) f * f else f * (0.35f + 0.65f * f)))
+            val step = max(0.8f, size * spacing)
+            travel += step
+            strokeTravel += step
+            if (row) {
+                swing(step, size)
+                touchHairs(1f, f)
+                evolveTip(size, force = true)
+            }
+            stampAt(x + ux * t, y + uy * t, size, alpha0 * (1f + (thin - 1f) * f * f))
+            t += step
+        }
+    }
+
+    /** How quickly the pen was leaving when it lifted (px/s), and how hard it still pressed. */
+    private var liftSpeed = 0f
+    private var liftP = 0f
+
+    /** The same as 0 (it had stopped) .. 1 (a flick). */
+    private fun quickness(): Float {
+        val u = ((liftSpeed - 90f) / 1300f).coerceIn(0f, 1f)
+        return u * (2f - u)
     }
 
     /**
@@ -1140,15 +1487,18 @@ class StrokePainter(private val engine: DrawingEngine) {
         for (i in src.indices) {
             val p = src[i]
             val al = p ushr 24
-            dst[i] = if (al == 0) 0 else (((al * tipProfile[tipBin[i]]).toInt()) shl 24) or (p and 0xFFFFFF)
+            dst[i] = if (al == 0) 0 else (((al * tipProfile[tipBin[i]] * tipTouch[tipBin[i]]).toInt()) shl 24) or (p and 0xFFFFFF)
         }
         out.setPixels(dst, 0, out.width, 0, 0, out.width, out.height)
     }
 
     /** Moves the hair load along once the brush has gone a third of its width. */
-    private fun evolveTip(size: Float) {
+    private fun evolveTip(size: Float, force: Boolean = false) {
         if (!tipEvolving) return
-        if (strokeTravel - tipTravel < max(4f, size * 0.33f)) return
+        // While the brush comes down, more of its hairs touch with every step.
+        val landing = pathOn && body.row && !lifting && (!touchesAll || strokeTravel < size * LAND_SPAN)
+        if (landing) touchHairs(strokeTravel / max(1f, size) + 0.03f, 0f)
+        else if (!force && strokeTravel - tipTravel < max(4f, size * 0.33f)) return
         tipTravel = strokeTravel
         val out = strokeDab ?: return
         if (out.isRecycled) return
@@ -1156,6 +1506,7 @@ class StrokePainter(private val engine: DrawingEngine) {
         applyTipPhase(out, strokeTravel / max(1f, size), redraw = stamps)
         if (stamps) clearTipCache()
         if (mixOn && mixBin.size == mixN * mixN) mixer.setHair(hairNow())
+        if (pathOn) mixTouches()
     }
 
     /** Smooth 1D value noise in 0..1. */
@@ -1210,16 +1561,27 @@ class StrokePainter(private val engine: DrawingEngine) {
             // The pen presses down before it gets going, which alone would
             // start every line with a ball: it grows over the first stretch.
             // From a dot the pen was held for, it goes on at full width.
-            val amount = START_TAPER * (preset?.pressureSize ?: 0f).coerceIn(0f, 1f)
-            val over = max(4f, size * 0.9f)
-            if (dotting || (pathOn && restPoints > REST_POINTS) || travel >= over || amount <= 0f) return size
-            val u = max(0f, travel / over)
-            return size * (1f - amount * (1f - u) * (1f - u))
+            val over = max(4f, size * body.opens)
+            if (dotting || (pathOn && restPoints > REST_POINTS) || travel >= over || body.lands >= 1f) return size
+            return size * (body.lands + (1f - body.lands) * BrushBody.open(travel / over))
         }
         val full = max(6f, size * 1.1f)
         if (travel >= full) return size
         val f = 0.42f + 0.58f * (travel / full)
         return size * f.coerceIn(0.42f, 1f)
+    }
+
+    /** The width a dab is drawn with: [size], narrower where the stroke opens or closes. */
+    private fun drawn(size: Float): Float {
+        val s = taper(size)
+        if (closeLen <= 0f || closeLeft >= closeLen) return s
+        if (closeSize <= 0f) {
+            closeSize = s
+            // Easing off, the pen thins the line itself: only the rest is added.
+            val own = (taper(sizeFor(mapPressure(liftP), tilt)) / max(0.01f, s)).coerceIn(0.02f, 1f)
+            closeTo = min(1f, body.end(closeQuick) / own)
+        }
+        return max(0.5f, s * closing())
     }
 
     /** Pen azimuth in radians, set by the session before each move. */
@@ -1264,13 +1626,17 @@ class StrokePainter(private val engine: DrawingEngine) {
         var size = size0
         var alpha = alpha0
         val brush0 = preset
-        if (brush0 != null && brush0.taperIn > 0f) {
+        if (brush0 != null && brush0.taperIn > 0f && !dotting) {
             // Fade in over the first taperIn brush widths.
             val f = (travel / max(1f, brush0.taperIn * brush0.size)).coerceIn(0f, 1f)
             size *= 0.25f + 0.75f * f
             alpha *= f
         }
-        val sized = taper(size)
+        val sized = drawn(size)
+        if (closeLen > 0f && closeLeft < closeLen) {
+            // A line that is lighter for less pressure pales as it thins.
+            alpha *= 1f - (brush0?.pressureOpacity ?: 0f).coerceIn(0f, 1f) * 0.75f * (1f - closing())
+        }
         liveX = x
         liveY = y
         liveSize = sized
@@ -1383,7 +1749,7 @@ class StrokePainter(private val engine: DrawingEngine) {
     private fun stampAngle(): Float {
         val brush = preset ?: return 0f
         val base = when (brush.rotationMode) {
-            1 -> travelAngle
+            1 -> if (pathOn && body.row) tipAngle else travelAngle
             2 -> Math.toDegrees(orientation.toDouble()).toFloat()
             3 -> random.nextFloat() * 360f
             else -> 0f
@@ -2542,8 +2908,12 @@ private const val TIP_BINS = 128
 private const val STILL_NS = 14_000_000L
 /** Points (about one per 4 ms) after which a pen that has not moved is resting. */
 private const val REST_POINTS = 18
-/** How much smaller a line starts, for a brush whose size follows the pressure. */
-private const val START_TAPER = 0.6f
+/** The most of a line that is painted again to close it as the pen lifts, px on the screen. */
+private const val CLOSE_MAX = 340f
+/** Brush widths over which the hairs of a flat brush come down. */
+private const val LAND_SPAN = 0.42f
+/** Discs in the point of a pressed brush's drop. */
+private const val DROP = 7
 /** Dabs at least this wide (document px) may reuse a cached tip while painting live. */
 private const val FAST_DAB_MIN = 200f
 /** Cached tips kept (a 900 px tip is about 3 MB). */

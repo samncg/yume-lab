@@ -18,6 +18,15 @@ class InkPoints {
 
     fun clear() { size = 0 }
 
+    /** Adds [n] points of [o] from [first] on. */
+    fun addAll(o: InkPoints, first: Int = 0, n: Int = o.size - first) {
+        if (n <= 0) return
+        val need = (size + n) * STRIDE
+        if (need > data.size) data = data.copyOf(max(need, data.size * 2))
+        System.arraycopy(o.data, first * STRIDE, data, size * STRIDE, n * STRIDE)
+        size += n
+    }
+
     fun add(x: Float, y: Float, p: Float, tilt: Float, ori: Float) {
         val i = size * STRIDE
         if (i + STRIDE > data.size) data = data.copyOf(data.size * 2)
@@ -302,8 +311,9 @@ class InkPath {
      * that leaves while still moving fast draws on for a moment as its
      * pressure falls away: contact ends at a pressure the pen can still feel,
      * and without this a quick stroke stops dead instead of tapering out.
+     * Without [fade] the pressure stays, for a brush that closes by itself.
      */
-    fun finish(out: InkPoints, flick: Boolean) {
+    fun finish(out: InkPoints, flick: Boolean, fade: Boolean = true) {
         if (flick && speed > FLICK_SPEED && hn >= 3) {
             velocity(FLICK_NS)
             val lift = s.rp
@@ -314,12 +324,25 @@ class InkPath {
                 val u = i / steps.toDouble()
                 // Slowing to a stop over the flick: half the distance of full speed.
                 val d = FLICK_SEC * (u - u * u * 0.5)
-                step(s, x0 + velX * d, y0 + velY * d, lift * (1 - u) * (1 - u), s.rt, s.ro,
+                step(s, x0 + velX * d, y0 + velY * d, if (fade) lift * (1 - u) * (1 - u) else lift, s.rt, s.ro,
                     s.tNs + (FLICK_SEC / steps * 1e9).toLong(), out)
             }
         }
         settle(s, out)
         active = false
+    }
+
+    /** How fast (px/s) the pen was going when it lifted at [tNs] (0 = right after its last sample). */
+    fun liftSpeed(tNs: Long): Float =
+        if (tNs != 0L && stamp != 0L && tNs - stamp > REST_NS) 0f else speed
+
+    /** The pen's pressure at its last sample. */
+    val pressure: Float get() = s.rp.toFloat()
+
+    /** Which way the pen was heading at its last samples, in degrees, or NaN when it was not. */
+    fun heading(): Float {
+        if (!velocity(FLICK_NS) || hypot(velX, velY) < 40.0) return Float.NaN
+        return Math.toDegrees(kotlin.math.atan2(velY, velX)).toFloat()
     }
 
     /** The line from what has been painted to the pen, [aheadMs] into the future; changes nothing. */
@@ -446,5 +469,7 @@ class InkPath {
         const val FLICK_SPEED = 350f
         const val FLICK_SEC = 0.012
         const val FLICK_NS = 18_000_000L
+        /** A pen silent this long before it lifted had stopped. */
+        const val REST_NS = 34_000_000L
     }
 }

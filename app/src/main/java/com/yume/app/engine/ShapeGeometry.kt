@@ -184,6 +184,39 @@ object ShapeGeometry {
         }
     }
 
+    /**
+     * [shape] made regular: a line at the nearest 15 degrees, a circle, a
+     * square, a polygon with equal sides. Others stay as they are.
+     */
+    fun perfect(shape: ShapePath): ShapePath {
+        val round = (PI / 12).toFloat()
+        fun near(a: Float) = kotlin.math.round(a / round) * round
+        if (shape.kind == "line") {
+            val dx = shape.xs[1] - shape.xs[0]
+            val dy = shape.ys[1] - shape.ys[0]
+            val len = hypot(dx, dy)
+            val a = near(atan2(dy, dx))
+            return line(shape.xs[0], shape.ys[0], shape.xs[0] + cos(a) * len, shape.ys[0] + sin(a) * len)
+        }
+        if (!shape.closed) return shape
+        // The first point comes again at the end of a closed path.
+        val n = if (shape.size > 1 && hypot(shape.xs[shape.size - 1] - shape.xs[0], shape.ys[shape.size - 1] - shape.ys[0]) < 0.01f) shape.size - 1 else shape.size
+        var cx = 0f
+        var cy = 0f
+        for (i in 0 until n) { cx += shape.xs[i]; cy += shape.ys[i] }
+        cx /= n
+        cy /= n
+        var r = 0f
+        for (i in 0 until n) r += hypot(shape.xs[i] - cx, shape.ys[i] - cy)
+        r /= n
+        return when {
+            shape.kind == "ellipse" || shape.kind == "circle" -> ellipse(cx, cy, r, r, 0f)
+            n == 4 -> regular(cx, cy, r, 4, near(atan2(shape.ys[1] - shape.ys[0], shape.xs[1] - shape.xs[0])) + (PI / 4).toFloat(), false)
+            n in 3..12 -> regular(cx, cy, r, n, near(atan2(shape.ys[0] - cy, shape.xs[0] - cx)), false)
+            else -> shape
+        }
+    }
+
     // ---------------------------------------------------------- recognition
 
     /**

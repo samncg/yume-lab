@@ -40,7 +40,11 @@ sealed interface InputEvent {
         val pen: FloatArray? = null
     ) : InputEvent
 
-    data class Up(val pointerId: Int) : InputEvent
+    data class Up(
+        val pointerId: Int,
+        /** When the pen left (ns, the clock of [Down.timeNs]), or 0. */
+        val timeNs: Long = 0L
+    ) : InputEvent
 
     /** Two-finger pan/zoom/rotate. */
     data class Gesture(
@@ -71,6 +75,12 @@ sealed interface InputEvent {
      * stroke to a straight line (Procreate's QuickShape).
      */
     data object QuickShape : InputEvent
+
+    /**
+     * A finger is held down ([on]) while the pen holds a snapped shape: it
+     * turns perfect, a circle, a square, a line at a round angle.
+     */
+    data class PerfectShape(val on: Boolean) : InputEvent
 
     /** Drops the in-progress stroke (long press eyedropper, cancel). */
     data object CancelStroke : InputEvent

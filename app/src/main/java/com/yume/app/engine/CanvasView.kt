@@ -311,7 +311,19 @@ class CanvasView(
         if (mode == Mode.Pending) mode = Mode.None
     }
 
+    /** The finger that keeps a held shape perfect, or -1. */
+    private var perfectFinger = -1
+
     private fun onPointerDown(event: MotionEvent) {
+        // A finger beside a stroke that has snapped to a shape makes it perfect.
+        if (mode == Mode.Stroke && !twoFinger && session.shapeHeld && !isPalm(event, event.actionIndex)) {
+            if (perfectFinger < 0) {
+                perfectFinger = event.getPointerId(event.actionIndex)
+                session.pushInput(InputEvent.PerfectShape(true))
+                performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            }
+            return
+        }
         // While the pen is drawing, extra contacts are palm noise: ignore them
         // completely instead of cancelling the stroke.
         if (stylusActive) return
@@ -386,6 +398,11 @@ class CanvasView(
     }
 
     private fun onPointerUp(event: MotionEvent) {
+        if (perfectFinger >= 0 && event.getPointerId(event.actionIndex) == perfectFinger) {
+            perfectFinger = -1
+            session.pushInput(InputEvent.PerfectShape(false))
+            return
+        }
         if (stylusActive) return
         releaseRing()
         cancelMenuHold()
@@ -396,6 +413,7 @@ class CanvasView(
     }
 
     private fun onUp(event: MotionEvent) {
+        perfectFinger = -1
         releaseRing()
         // A quick single tap (fill, text, auto-select) lifts inside the hold.
         if (mode == Mode.Pending) commitPending()
@@ -427,7 +445,7 @@ class CanvasView(
         } else {
             when (mode) {
                 Mode.Stroke, Mode.Selection, Mode.Transform ->
-                    session.pushInput(InputEvent.Up(activePointerId))
+                    session.pushInput(InputEvent.Up(activePointerId, eventNanos(event)))
                 Mode.Pick -> {
                     flushPendingPick()
                     session.pushInput(InputEvent.PickEnd)
@@ -443,6 +461,7 @@ class CanvasView(
     }
 
     private fun cancelEverything() {
+        perfectFinger = -1
         ringFingers = false
         com.yume.app.input.PenGestures.ringFingers = emptyList()
         session.predictedTip = null

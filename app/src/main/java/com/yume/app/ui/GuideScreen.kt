@@ -64,6 +64,7 @@ private val GUIDE = listOf(
         "While drawing",
         listOf(
             GuideItem("Hold still at the end of a stroke", "QuickShape: the stroke snaps to a line, arc, ellipse or polygon; keep holding and move to adjust it"),
+            GuideItem("A second finger while a shape is held", "Makes it perfect: a circle, a square, a line at a round angle"),
             GuideItem("Hold still at the start of a stroke", "Eyedropper: pick the colour under the pen (brush, eraser, smudge)"),
             GuideItem("Colour picker (toolbar)", "Tap or drag on the canvas to take its colour; two fingers still pan"),
             GuideItem("Drag the colour chip onto the canvas", "ColorDrop: fill the area under your finger with the current colour"),

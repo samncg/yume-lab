@@ -199,6 +199,160 @@ object InkLab {
         shots.forEach { it.recycle() }
     }
 
+    /** A stroke held until it snaps, then changed before the pen lifts. */
+    fun held(app: YumeApp): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        val out = StringBuilder()
+        val even = { u: Float -> min(0.8f, 0.3f + u * 16f) }
+        val line = firm(400, p = even) { t -> floatArrayOf(100f + 380f * t, 300f + 5f * sin(t * 9f) + 34f * t) }
+        val ring = firm(700, p = even) { t ->
+            val a = t * 2f * PI.toFloat() * 0.99f
+            floatArrayOf(350f + 190f * cos(a), 260f + 120f * sin(a))
+        }
+        try {
+            for (sparse in listOf(true, false)) for (brush in listOf("studio-pen", "brush-pen", "flat-brush")) {
+                TileStoreConfig.useSparseLayers = sparse
+                /** Bounds of the ink left..bottom, after [then] has changed the held shape. */
+                fun shape(from: List<Sample>, then: DrawingSession.() -> Unit): Pair<IntArray, Bench> {
+                    val b = Bench(700, 520)
+                    b.session.inkForTest = true
+                    b.session.quickShapeEnabled = true
+                    b.use(preset(brush, 24f), 0xFF24344D.toInt())
+                    b.play(from, 2, lift = false)
+                    b.session.pushInput(InputEvent.QuickShape)
+                    b.session.runInput()
+                    if (!b.session.shapeHeld) out.append("inkheld $brush: FAIL it did not snap\n")
+                    b.session.then()
+                    b.session.runInput()
+                    b.session.pushInput(InputEvent.Up(0))
+                    b.session.runInput()
+                    val px = b.pixels()
+                    val box = intArrayOf(700, 520, -1, -1)
+                    for (y in 0 until 520) for (x in 0 until 700) if ((px[y * 700 + x] and 0xFF) < 200) {
+                        box[0] = min(box[0], x); box[1] = min(box[1], y); box[2] = max(box[2], x); box[3] = max(box[3], y)
+                    }
+                    return box to b
+                }
+                fun DrawingSession.to(x: Float, y: Float) =
+                    pushInput(InputEvent.Move(0, floatArrayOf(x), floatArrayOf(y), floatArrayOf(0.7f), 0.3f))
+                val bad = ArrayList<String>()
+                fun near(what: String, got: Int, want: Int, by: Int) { if (abs(got - want) > by) bad.add("$what $got, not $want") }
+                // The end of the line goes where the pen goes.
+                val (moved, b) = shape(line) { to(560f, 420f); to(600f, 120f) }
+                near("moved right", moved[2], 600, 26)
+                near("moved top", moved[1], 120, 26)
+                b.engine.compositeAll()
+                if (sparse) save(app, "inkheld-$brush.png", b.engine.flatten())
+                b.session.undo(); b.session.runCommands(); b.session.runInput()
+                if (b.pixels().any { it != -1 }) bad.add("undo leaves something")
+                b.session.redo(); b.session.runCommands(); b.session.runInput()
+                if (b.pixels().all { it == -1 }) bad.add("redo brings nothing back")
+                // A finger beside it: level, and only for as long as it is there.
+                val (level, _) = shape(line) { pushInput(InputEvent.PerfectShape(true)) }
+                if (level[3] - level[1] > 30) bad.add("not level: ${level[3] - level[1]} px high")
+                val (loose, _) = shape(line) { pushInput(InputEvent.PerfectShape(true)); runInput(); pushInput(InputEvent.PerfectShape(false)) }
+                if (loose[3] - loose[1] < 36) bad.add("still level: ${loose[3] - loose[1]} px high")
+                val (circle, _) = shape(ring) { pushInput(InputEvent.PerfectShape(true)) }
+                near("circle", circle[2] - circle[0], circle[3] - circle[1], 5)
+                val (oval, _) = shape(ring) { }
+                if (oval[2] - oval[0] < (oval[3] - oval[1]) * 1.3f) bad.add("the ellipse is not one")
+                // Shading that ends where it began is no shape at all.
+                val b2 = Bench(700, 520)
+                b2.session.inkForTest = true
+                b2.session.quickShapeEnabled = true
+                b2.use(preset(brush, 24f), 0xFF24344D.toInt())
+                b2.play(firm(900, p = even) { t -> val u = t * 12f; val k = u.toInt(); val f = u - k
+                    floatArrayOf(200f + 160f * (if (k % 2 == 0) f else 1f - f), 200f + 60f * sin(t * PI.toFloat()) + 25f * (k % 3)) }, 2, lift = false)
+                val was = b2.pixels()
+                b2.session.pushInput(InputEvent.QuickShape)
+                b2.session.runInput()
+                if (!b2.session.shapeHeld && diff(was, b2.pixels()).first > 0) bad.add("shading changed")
+                if (b2.session.shapeHeld) bad.add("shading snapped")
+                out.append("inkheld %-11s %-6s %s%s\n".format(brush, if (sparse) "sparse" else "dense", if (bad.isEmpty()) "PASS" else "FAIL ", bad.joinToString("; ")))
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "inkheld failed", t)
+            out.append("inkheld: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /** A pen with an even hand: [ms] long at pressure [p] of 0..1, as abrupt at its ends as glass is. */
+    private fun firm(ms: Int, seed: Long = 3, p: (Float) -> Float, at: (Float) -> FloatArray): List<Sample> {
+        val rnd = java.util.Random(seed)
+        val n = max(4, ms * 240 / 1000)
+        return List(n + 1) { i ->
+            val u = i / n.toFloat()
+            val q = at(u)
+            Sample(
+                q[0] + (rnd.nextGaussian() * 0.2).toFloat(), q[1] + (rnd.nextGaussian() * 0.2).toFloat(),
+                p(u).coerceIn(0.02f, 1f), 0.35f, -0.7f, 1_000_000_000L + i * 1_000_000_000L / 240
+            )
+        }
+    }
+
+    /**
+     * How brushes land, bend and lift, as before (left) and now (right). Per
+     * brush: an even stroke, a flick, a slow one, a swell, a corner, a
+     * reversal, a press and a short dab.
+     */
+    fun ends(app: YumeApp): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        try {
+            endSheet(app, "inkends1", listOf(
+                "brush-pen" to 40f, "sumi-ink" to 44f, "script-brush" to 34f, "studio-pen" to 30f, "taper-brush-pen" to 34f, "pencil-6b" to 18f, "marker" to 34f
+            ))
+            endSheet(app, "inkends2", listOf(
+                "flat-brush" to 60f, "oil-paint" to 50f, "acr-flat" to 56f, "rp-oil-round" to 50f, "round-brush" to 44f, "gouache" to 44f, "watercolor-round" to 44f
+            ))
+            return "inkends: files/inkends1.png files/inkends2.png\n"
+        } catch (t: Throwable) {
+            Log.e(TAG, "inkends failed", t)
+            return "inkends: FAIL ${t.javaClass.simpleName}: ${t.message}\n"
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+    }
+
+    private fun endSheet(app: YumeApp, file: String, brushes: List<Pair<String, Float>>) {
+        val w = 1300
+        val row = 190
+        val h = row * brushes.size
+        val out = Bitmap.createBitmap(w, h * 2, Bitmap.Config.ARGB_8888)
+        for ((k, live) in listOf(false, true).withIndex()) {
+            val b = Bench(w, h)
+            b.session.inkForTest = live
+            for ((i, e) in brushes.withIndex()) {
+                val y = row * i + 40f
+                val even = { u: Float -> min(0.8f, 0.3f + u * 16f) }
+                b.use(preset(e.first, e.second), 0xFF24344D.toInt())
+                b.play(firm(330, p = even) { t -> floatArrayOf(45f + 260f * t, y + 6f * sin(t * 5f)) }, 2)
+                b.play(firm(110, p = even) { t -> floatArrayOf(45f + 250f * t, y + 100f - 34f * t * t) }, 2)
+                b.play(firm(900, p = even) { t -> floatArrayOf(360f + 120f * (1 - (1 - t) * (1 - t)), y) }, 2)
+                b.play(firm(520, p = { u -> 0.08f + 0.85f * sin(u * PI.toFloat()).let { it * it } }) { t -> floatArrayOf(360f + 190f * t, y + 110f - 40f * sin(t * PI.toFloat())) }, 2)
+                b.play(firm(420, p = even) { t ->
+                    val u = t * 3f
+                    if (u < 1f) floatArrayOf(610f + 80f * u, y + 105f - 100f * u)
+                    else if (u < 2f) floatArrayOf(690f + 60f * (u - 1f), y + 5f + 100f * (u - 1f))
+                    else floatArrayOf(750f + 90f * (u - 2f), y + 105f - 100f * (u - 2f))
+                }, 2)
+                b.play(firm(420, p = even) { t -> val u = if (t < 0.5f) t * 2f else 2f - 2f * t; floatArrayOf(890f + 170f * u, y + 70f * t) }, 2)
+                b.play(firm(260, p = { u -> 0.2f + 0.7f * min(1f, u * 2f) }) { floatArrayOf(1130f, y + 10f) }, 2)
+                b.play(firm(90, p = even) { t -> floatArrayOf(1110f + 60f * t, y + 100f - 30f * t) }, 2)
+                b.play(firm(60, p = { 0.5f }) { floatArrayOf(1230f, y + 10f) }, 2)
+                b.play(firm(50, p = even) { t -> floatArrayOf(1220f + 26f * t, y + 95f - 10f * t) }, 2)
+            }
+            b.engine.compositeAll()
+            val shot = b.engine.flatten()
+            Canvas(out).drawBitmap(shot, 0f, (k * h).toFloat(), null)
+            shot.recycle()
+        }
+        save(app, "$file.png", out)
+    }
+
     private fun save(app: YumeApp, name: String, b: Bitmap) {
         File(app.filesDir, name).outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         b.recycle()

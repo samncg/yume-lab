@@ -128,6 +128,7 @@ internal class PaintMixer {
         for (i in 0 until nn) mask[i] = tipAlpha[i] / 255f
         if (hair.size < nn) hair = FloatArray(nn)
         java.util.Arrays.fill(hair, 0, nn, 1f)
+        touching = null
         reservoirs.clear()
         this.pigment = pigment
         this.blender = blender
@@ -279,6 +280,10 @@ internal class PaintMixer {
     }
 
 
+    /** Which of the tip's hairs touch the canvas, 0..1 per texel (as a brush lands or lifts); null = all. */
+    fun setTouching(share: FloatArray?) { touching = share }
+    private var touching: FloatArray? = null
+
     /** Sets the brush colour (ARGB, alpha ignored) for the next dabs. */
     fun setColour(argb: Int) {
         b0 = toMix((argb shr 16) and 0xFF)
@@ -398,6 +403,7 @@ internal class PaintMixer {
             weave.cover(l * 0.31f + 17.3f, t * 0.31f - 5.1f, rr * 0.31f + 17.3f, b * 0.31f - 5.1f)
         }
         val bristly = bristles > 0f
+        val touches = touching
         val edgeFrom = 1f - rough * 0.8f
         val rc0 = r.c0
         val rc1 = r.c1
@@ -413,6 +419,7 @@ internal class PaintMixer {
             for (u in 0 until n) {
                 val i = v * n + u
                 var m = mask[i]
+                if (touches != null) m *= touches[i]
                 // How thick the paint this texel lays is (lean hairs, dry
                 // gaps); the tip's soft falloff is not thinness, only reach.
                 var mt = hair[i]

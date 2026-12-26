@@ -1211,3 +1211,30 @@ inktest zoomed-out   PASS 17123637 dense:0/0
 # Pen to screen, release code, 67 px pen at 0 % spacing in fast circles, 240 Hz:
 #   before 3508 ms median (the paint fell behind), now 9 ms into the display's
 #   buffer (838 draws, p95 12 ms) and 19 ms for the queued frames under it.
+
+# --- Brushes land, bend and lift (Dec 2026) -------------------------------------
+# Live strokes only: exact painting is unchanged. golden and features identical
+# to the previous gate. inkheld (new) 6/6 PASS. These replace the inktest hashes
+# of the section above, whose strokes had other ends:
+inktest pen          PASS f5e68170 dense:0/0
+inktest pencil       PASS e0eb8d6e dense:0/0
+inktest airbrush     PASS 1ef450da dense:0/0
+inktest charcoal     PASS 7501bc3a dense:0/0
+inktest eraser       PASS 617c50a6 dense:0/0
+inktest half-opacity PASS 63707137 dense:0/0
+inktest alpha-lock   PASS af38c987 dense:0/0
+inktest mask         PASS 5e5f2c5a dense:0/0
+inktest selection    PASS cc6c2a16 dense:0/0
+inktest symmetry     PASS d773eee6 dense:0/0
+inktest radial       PASS 1b60b6b0 dense:0/0
+inktest pattern      PASS 47c47b23 dense:0/0
+inktest assist       PASS 8d5ae876 dense:0/0
+inktest real-paint   PASS 28c14088 dense:0/0
+inktest watercolour  PASS 6eb55702 dense:0/0
+inktest smudge       PASS 1c69e9d7 dense:0/0
+inktest tilt-shade   PASS f1cabe62 dense:0/0
+inktest tap          PASS 8bd8b103 dense:0/0
+inktest zoomed-out   PASS 781f8599 dense:0/0
+# opacitytest (0/255), cursordab (1.000) and shapes' brush-file line report FAIL
+# on an untouched 1.6.0 as well.
+# Pen into the display's buffer, as above: 7.7 ms median, p95 12 ms.

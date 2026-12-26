@@ -108,6 +108,9 @@ internal class InkSurface(private val engine: DrawingEngine) {
     fun release() {
         for (tile in tiles.values) recycle(tile)
         tiles.clear()
+        marking = false
+        forget(newer)
+        forget(older)
         baked.clear()
         baseKeys.fill(Long.MIN_VALUE)
         look = null
@@ -132,6 +135,52 @@ internal class InkSurface(private val engine: DrawingEngine) {
     }
 
     // ------------------------------------------------------------- live tail
+
+    /** A tile's coverage as it was at a [mark], and what has been painted on it since. */
+    private class Saved(val tile: Tile, val cover: ShortArray) { val rect = Rect() }
+
+    private var marking = false
+    private var newer = LinkedHashMap<Tile, Saved>()
+    private var older = LinkedHashMap<Tile, Saved>()
+
+    /**
+     * Remembers the coverage as it is now, so that [rollBack] can return to
+     * it. The mark before this one is kept as well; any older is forgotten.
+     */
+    fun mark() {
+        if (look == null) return
+        marking = true
+        forget(older)
+        val o = older
+        older = newer
+        newer = o
+    }
+
+    private fun forget(m: LinkedHashMap<Tile, Saved>) {
+        for (s in m.values) if (pool.size < POOL) pool.add(s.cover)
+        m.clear()
+    }
+
+    /** Takes back all that was painted since the last mark, or since the one before it. */
+    fun rollBack(toOlder: Boolean) {
+        retractTail()
+        restore(newer)
+        if (toOlder) restore(older)
+    }
+
+    private fun restore(m: LinkedHashMap<Tile, Saved>) {
+        for (s in m.values) {
+            val r = s.rect
+            if (r.isEmpty) continue
+            val w = r.width()
+            for (y in r.top until r.bottom) {
+                val i = (y - s.tile.rect.top) * t + r.left - s.tile.rect.left
+                System.arraycopy(s.cover, i, s.tile.cover, i, w)
+            }
+            union(s.tile.dirty, r)
+        }
+        forget(m)
+    }
 
     /** Dabs from here on are the live tail, until [endTail]. */
     fun beginTail() { inTail = true }
@@ -191,6 +240,10 @@ internal class InkSurface(private val engine: DrawingEngine) {
                         hasTail = true
                     }
                     union(tile.tail, part)
+                } else if (marking) {
+                    val s = newer[tile] ?: Saved(tile, buffer(false).also { System.arraycopy(tile.cover, 0, it, 0, it.size) })
+                        .also { newer[tile] = it }
+                    union(s.rect, part)
                 }
                 union(tile.dirty, part)
                 val cover = tile.cover
@@ -226,7 +279,7 @@ internal class InkSurface(private val engine: DrawingEngine) {
      * coverage: the tiles touched longest ago are written and let go.
      */
     private fun bake() {
-        val old = tiles.entries.filter { it.value.kept == null }.take(MAX_TILES / 4)
+        val old = tiles.entries.filter { it.value.kept == null && it.value !in newer && it.value !in older }.take(MAX_TILES / 4)
         for ((k, tile) in old) {
             write(tile)
             baked.add(k)

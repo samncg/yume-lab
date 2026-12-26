@@ -469,7 +469,10 @@ class DrawingSession(
     private var transform: TransformSession? = null
     private var strokeLayer: Layer? = null
     private var strokePreset: BrushPreset? = null
-    private var quickShaping = false
+    @Volatile private var quickShaping = false
+    /** The pen holds a stroke that snapped to a shape, and can still change it. */
+    val shapeHeld: Boolean get() = quickShaping
+    private var qsPerfect = false
     // The freehand stroke's points, for QuickShape recognition (doc px).
     private var qsXs = FloatArray(512)
     private var qsYs = FloatArray(512)
@@ -1011,7 +1014,7 @@ class DrawingSession(
                 if (e is InputEvent.Down) downs++
                 when (e) {
                     is InputEvent.Move, is InputEvent.Up, is InputEvent.Hover,
-                    is InputEvent.Down, InputEvent.CancelStroke, InputEvent.QuickShape -> before++
+                    is InputEvent.Down, InputEvent.CancelStroke, InputEvent.QuickShape, is InputEvent.PerfectShape -> before++
                     else -> return changed
                 }
             }
@@ -1377,7 +1380,7 @@ class DrawingSession(
                     draggingGuide != 0 -> draggingGuide = 0
                     liquify.active -> liquify.end()?.let { history.push(it) }
                     shapeDragging || quickShaping -> finishShape()
-                    painter.isActive -> endStroke()
+                    painter.isActive -> endStroke(event.timeNs)
                     movingSelection -> {
                         movingSelection = false
                         selectionMoveBase = null
@@ -1594,18 +1597,34 @@ class DrawingSession(
                 true
             }
 
+            is InputEvent.PerfectShape -> {
+                if (quickShaping && qsPerfect != event.on) {
+                    qsPerfect = event.on
+                    updateShapePreview()
+                }
+                true
+            }
+
             InputEvent.QuickShape -> {
-                val length = hypot(strokeLastX - strokeStartX, strokeLastY - strokeStartY)
-                // Long enough on screen (not in document px, which depends on zoom).
+                // Big enough on screen (not in document px, which depends on
+                // zoom). A closed circle ends where it began: its size counts.
+                var x0 = strokeStartX; var x1 = strokeStartX
+                var y0 = strokeStartY; var y1 = strokeStartY
+                for (k in 0 until qsCount) {
+                    x0 = min(x0, qsXs[k]); x1 = max(x1, qsXs[k])
+                    y0 = min(y0, qsYs[k]); y1 = max(y1, qsYs[k])
+                }
+                val length = hypot(max(x1, strokeLastX) - min(x0, strokeLastX), max(y1, strokeLastY) - min(y0, strokeLastY))
                 if (quickShapeEnabled && length * view.scale > 24f && painter.isActive &&
                     strokePreset != null && !quickShaping && !shapeDragging
                 ) {
                     // What did the user mean? A line, polyline, polygon or
                     // ellipse; nothing when the stroke fits none of them.
                     val shape = ShapeGeometry.recognize(qsXs, qsYs, qsCount)
-                        ?: if (qsCount >= 2) ShapeGeometry.line(strokeStartX, strokeStartY, strokeLastX, strokeLastY) else null
+                        ?: if (qsCount >= 2 && hypot(strokeLastX - strokeStartX, strokeLastY - strokeStartY) * view.scale > 24f) ShapeGeometry.line(strokeStartX, strokeStartY, strokeLastX, strokeLastY) else null
                     if (shape != null) {
                         quickShaping = true
+                        qsPerfect = false
                         qsShape = shape
                         qsAnchorX = strokeLastX
                         qsAnchorY = strokeLastY
@@ -1933,7 +1952,10 @@ class DrawingSession(
      * pre-stroke snapshot is kept, so this is cheap enough for every move.
      */
     /** The QuickShape as the pen has adjusted it since it snapped. */
-    private fun adjustedQuickShape(): ShapePath? {
+    private fun adjustedQuickShape(): ShapePath? =
+        looseQuickShape()?.let { if (qsPerfect) ShapeGeometry.perfect(it) else it }
+
+    private fun looseQuickShape(): ShapePath? {
         val shape = qsShape ?: return null
         return when (shape.kind) {
             "line" -> ShapeGeometry.line(shape.xs[0], shape.ys[0], strokeLastX, strokeLastY)
@@ -2356,12 +2378,31 @@ class DrawingSession(
         // version of the brush, at the stroke's average pressure. A QuickShape
         // reuses its freehand stroke's pre-stroke capture; a shape tool drag
         // takes a fresh one.
+        // An open one is drawn by an even hand, so that its ends are a stroke's.
+        val drawn = painter.inkAllowed && !shape.closed
         painter.begin(
             layer, brush.copy(smoothing = 0f), color,
             shape.xs[0], shape.ys[0], pressure, 0f,
-            captureBase = fresh, assistStrength = 0f, startTaper = !shape.closed
+            captureBase = fresh, assistStrength = 0f, startTaper = !shape.closed,
+            pen = if (drawn) StrokePainter.PenStart(view.scale, HAND_NS, 0f, strokeOri) else null
         )
-        for (k in 1 until shape.size) painter.move(shape.xs[k], shape.ys[k], pressure, 0f)
+        if (!drawn) {
+            for (k in 1 until shape.size) painter.move(shape.xs[k], shape.ys[k], pressure, 0f)
+            return
+        }
+        var t = HAND_NS
+        val step = HAND_STEP / max(view.scale, 0.0001f)
+        for (k in 1 until shape.size) {
+            val x0 = shape.xs[k - 1]
+            val y0 = shape.ys[k - 1]
+            val dx = shape.xs[k] - x0
+            val dy = shape.ys[k] - y0
+            val n = kotlin.math.ceil(hypot(dx, dy) / step).toInt().coerceIn(1, 4000)
+            for (i in 1..n) {
+                t += HAND_NS
+                painter.sample(x0 + dx * i / n, y0 + dy * i / n, pressure, 0f, strokeOri, t)
+            }
+        }
     }
 
     // ------------------------------------------------------------- liquify
@@ -2491,12 +2532,12 @@ class DrawingSession(
         }
     }
 
-    private fun endStroke() {
+    private fun endStroke(liftedNs: Long = 0L) {
         InkTrace.end()
         val layer = strokeLayer
         val brush = strokePreset
         val tileCapture = painter.tileCapture
-        painter.end()
+        painter.end(liftedNs)
         painter.clearTileCapture()
         FrameLogger.strokeActive = false
         engine.endStrokeCache()
@@ -8021,6 +8062,9 @@ private const val NO_HANDLE = -1
 private const val CENTER_HANDLE = 99
 /** Above this many bytes per layer, imports avoid canvas-sized bitmaps. */
 private const val LARGE_CANVAS_BYTES = 64L * 1024L * 1024L
+/** A snapped line is drawn as by a pen that reports every 4 ms and moves this far (screen px) in between. */
+private const val HAND_NS = 4_000_000L
+private const val HAND_STEP = 6f
 /** QuickShape morph: points and duration. */
 private const val MORPH_POINTS = 160
 private const val MORPH_MS = 240L

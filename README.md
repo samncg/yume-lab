@@ -32,6 +32,8 @@ glass, and every gesture, button and default can be changed in Settings.
   slow lines, and QuickShape snaps a held stroke into a clean line, arc or ellipse.
   Ink keeps up with the pen: on Android 14 and up its end is drawn straight into
   the picture on the display, and pencils catch the tooth of the paper.
+  Brushes land, bend and lift like brushes: pointed ones start and end in a
+  point, flat ones touch down and leave hair by hair and swing round corners.
 - **Goes big.** Sparse, tiled layers keep memory to the painted area, so a 6K
   canvas opens and paints like a small one (12K and 16K are there too, as
   experimental sizes).
