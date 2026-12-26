@@ -958,14 +958,23 @@ class StrokePainter(private val engine: DrawingEngine) {
             val x = points.x(i) / pathScale
             val y = points.y(i) / pathScale
             val d = hypot(x - lastX, y - lastY)
+            var moved = false
             if (deadline != Long.MAX_VALUE && d > piece * 1.5f) {
                 val f = piece / d
+                val fromX = lastX
+                val fromY = lastY
                 layTo(
                     lastX + (x - lastX) * f, lastY + (y - lastY) * f,
                     pathP + (points.p(i) - pathP) * f, tilt + (points.tilt(i) - tilt) * f,
                     orientation + (points.ori(i) - orientation) * f
                 )
-            } else {
+                // Too short a piece for a stroke that waits to see where it is
+                // going ([layTo] leaves the pen where it was): cut the same
+                // again it would never get any further, and everything drawn
+                // after it would wait for good. The whole way is laid instead.
+                moved = lastX != fromX || lastY != fromY
+            }
+            if (!moved) {
                 layTo(x, y, points.p(i), points.tilt(i), points.ori(i))
                 pointsLaid++
                 if (marks > 0) {

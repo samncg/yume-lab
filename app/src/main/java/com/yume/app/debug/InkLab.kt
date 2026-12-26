@@ -33,6 +33,107 @@ import kotlin.math.sin
 object InkLab {
     private const val TAG = "InkLab"
 
+    /**
+     * Every brush, the built-in ones and those saved on this device, painted
+     * as the render loop does it: a few milliseconds at a time ([DrawingSession.runInput]
+     * with a budget). The other modes paint each stroke in one go and cannot
+     * see one that never gets finished, with all that is drawn after it
+     * waiting behind it. A flick, a line, a tap and a line in small canvas
+     * pixels: all have to be on the layer and in the history, soon.
+     */
+    fun live(app: YumeApp): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        val out = StringBuilder()
+        val even = { u: Float -> min(0.85f, 0.35f + u * 9f) }
+        val strokes = listOf(
+            "flick" to firm(50, p = even) { t -> floatArrayOf(120f + 1100f * t, 200f + 120f * t) },
+            "line" to firm(260, p = even) { t -> floatArrayOf(150f + 900f * t, 480f + 90f * sin(t * 7f)) },
+            "tap" to firm(40, p = even) { floatArrayOf(1200f, 640f) },
+            "slow" to firm(500, p = even) { t -> floatArrayOf(200f + 260f * t, 720f + 30f * t) }
+        )
+        var bad = 0
+        var slowest = 0L
+        var slowestName = ""
+        try {
+            val all = (com.yume.app.data.PresetStore(app).load() + BrushLibrary.defaults).distinctBy { it.copy(id = "") }
+            for (p in all) {
+                val size = min(p.size, 300f)
+                val b = Bench(1400, 900)
+                if (p.category != BrushCategory.Brush) b.engine.fillLayer(b.engine.layers.first().id, 0xFF3A6EA5.toInt())
+                // A wet brush without paint of its own needs some to move.
+                if (p.bleeds) {
+                    b.use(preset("studio-pen", 70f), 0xFFB5452C.toInt())
+                    for ((_, s) in strokes) b.play(s, 8)
+                }
+                b.use(p.copy(size = size), 0xFF24344D.toInt())
+                val before = b.pixels()
+                var stuck = ""
+                var painted = 0L
+                val waiting = FloatArray(4096)
+                for ((what, s) in strokes) {
+                    val count = b.engine.strokeCount
+                    val t0 = System.nanoTime()
+                    val d = s.first()
+                    b.session.pushInput(InputEvent.Down(0, d.x, d.y, d.p, d.tilt, true, false, d.ori, d.t))
+                    // Two samples a frame, as a 240 Hz pen gives.
+                    for (i in 1 until s.size step 2) {
+                        val part = s.subList(i, min(i + 2, s.size))
+                        b.session.pushInput(
+                            InputEvent.Move(
+                                0, FloatArray(part.size) { part[it].x }, FloatArray(part.size) { part[it].y },
+                                FloatArray(part.size) { part[it].p }, part.last().tilt, part.last().ori,
+                                LongArray(part.size) { part[it].t },
+                                FloatArray(part.size * 4) { k ->
+                                    val q = part[k / 4]
+                                    when (k % 4) { 0 -> q.x; 1 -> q.y; 2 -> q.tilt; else -> q.ori }
+                                }
+                            )
+                        )
+                        b.session.runInput(LIVE_BUDGET_NS)
+                    }
+                    b.session.pushInput(InputEvent.Up(0, s.last().t + 4_000_000L))
+                    // Stuck: turn after turn the tip stays where it is.
+                    var still = 0
+                    var tipX = Float.NaN
+                    var tipY = Float.NaN
+                    while (b.engine.strokeCount == count && still < 40 && System.nanoTime() - t0 < LIVE_LIMIT_NS) {
+                        b.session.runInput(LIVE_BUDGET_NS)
+                        val tip = b.session.liveCursor()
+                        if (tip != null && tip[0] == tipX && tip[1] == tipY) still++ else still = 0
+                        tipX = tip?.get(0) ?: Float.NaN
+                        tipY = tip?.get(1) ?: Float.NaN
+                    }
+                    val took = System.nanoTime() - t0
+                    painted = max(painted, took)
+                    if (b.engine.strokeCount == count || b.session.pendingInk(waiting) > 0) {
+                        stuck = "$what never finished"
+                        break
+                    }
+                }
+                if (stuck.isEmpty() && b.pixels().contentEquals(before)) stuck = "nothing painted"
+                if (painted > slowest && stuck.isEmpty()) { slowest = painted; slowestName = "${p.id} ${size.toInt()} px" }
+                Log.i(TAG, "inklive ${p.id} ${size.toInt()} px ${painted / 1_000_000} ms $stuck")
+                if (stuck.isNotEmpty()) {
+                    bad++
+                    out.append("inklive ${p.id} ${p.category} ${size.toInt()} px: FAIL $stuck\n")
+                }
+            }
+            out.append("inklive ${all.size} brushes, $bad bad, slowest ${slowest / 1_000_000} ms ($slowestName): ${if (bad == 0) "PASS" else "FAIL"}\n")
+        } catch (t: Throwable) {
+            Log.e(TAG, "inklive failed", t)
+            out.append("inklive: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
+    /** As the render loop gives input (SurfaceRenderer), shortened to split strokes more often. */
+    private const val LIVE_BUDGET_NS = 3_000_000L
+    /** Far longer than any of these strokes may take. */
+    private const val LIVE_LIMIT_NS = 5_000_000_000L
+
     /** One pen sample: screen position, pressure, tilt, orientation, time. */
     private class Sample(val x: Float, val y: Float, val p: Float, val tilt: Float, val ori: Float, val t: Long)
 
