@@ -377,6 +377,19 @@ class PressureCurve(val x1: Float, val y1: Float, val x2: Float, val y2: Float) 
 /** Built-in brush library. */
 object BrushLibrary {
 
+    /**
+     * How fast these brushes ran dry when that was on by default (up to
+     * 1.6.0). No built-in brush runs out of paint any more unless its
+     * "Runs dry" is turned up; saved brushes still at these values are moved
+     * along ([com.yume.app.data.PresetStore]).
+     */
+    val formerDryout: Map<String, Float> = mapOf(
+        "oil-paint" to 0.35f, "round-brush" to 0.15f, "flat-brush" to 0.3f, "gouache" to 0.2f,
+        "acrylic" to 0.35f, "impasto" to 0.2f, "rp-oil-round" to 0.3f, "rp-oil-flat" to 0.35f,
+        "rp-dry" to 0.6f, "acr-round" to 0.25f, "acr-flat" to 0.3f, "acr-dry" to 0.8f,
+        "acr-thick" to 0.15f, "gouache-opaque" to 0.15f
+    )
+
     val defaults: List<BrushPreset> = listOf(
         BrushPreset(
             id = "studio-pen", group = "Inking", name = "Studio Pen", size = 14f, hardness = 0.95f,
@@ -424,7 +437,7 @@ object BrushLibrary {
             spacing = 0.06f, smoothing = 0.2f, grain = 0.2f, jitter = 0.05f,
             pressureSize = 0.6f, pressureOpacity = 0.3f, tiltSize = 0.25f,
             wetMix = 0.45f, rotationMode = 1,
-            realPaint = true, drag = 0.6f, dryout = 0.35f, bristles = 0.45f, pigment = true
+            realPaint = true, drag = 0.6f, bristles = 0.45f, pigment = true
         ),
         BrushPreset(
             id = "marker", group = "Inking", name = "Marker", size = 26f, hardness = 0.8f, flow = 0.7f,
@@ -528,31 +541,31 @@ object BrushLibrary {
         BrushPreset(
             id = "round-brush", group = "Painting", name = "Round Brush", size = 40f, hardness = 0.7f, flow = 0.9f,
             spacing = 0.05f, smoothing = 0.3f, pressureSize = 0.7f, pressureOpacity = 0.3f, wetMix = 0.2f,
-            realPaint = true, drag = 0.5f, dryout = 0.15f, bristles = 0.2f
+            realPaint = true, drag = 0.5f, bristles = 0.2f
         ),
         BrushPreset(
             id = "flat-brush", group = "Painting", name = "Flat Brush", size = 60f, hardness = 0.8f, flow = 0.85f,
             spacing = 0.04f, smoothing = 0.3f, shapeId = "yume-bristle", rotationMode = 1, rotation = 90f,
             pressureSize = 0.5f, pressureOpacity = 0.3f, wetMix = 0.3f,
-            realPaint = true, drag = 0.6f, dryout = 0.3f, bristles = 0.3f
+            realPaint = true, drag = 0.6f, bristles = 0.3f
         ),
         BrushPreset(
             id = "gouache", group = "Painting", name = "Gouache", size = 45f, hardness = 0.65f, flow = 0.95f,
             spacing = 0.05f, smoothing = 0.3f, grain = 0.15f, grainId = "yume-paper", pressureSize = 0.6f,
             pressureOpacity = 0.2f, wetMix = 0.25f,
-            realPaint = true, drag = 0.4f, dryout = 0.2f
+            realPaint = true, drag = 0.4f
         ),
         BrushPreset(
             id = "acrylic", group = "Painting", name = "Acrylic", size = 55f, hardness = 0.75f, flow = 0.9f,
             spacing = 0.04f, smoothing = 0.25f, grain = 0.4f, grainId = "yume-canvas", shapeId = "yume-bristle",
             rotationMode = 1, rotation = 90f, pressureSize = 0.5f, pressureOpacity = 0.3f, wetMix = 0.35f,
-            realPaint = true, drag = 0.5f, dryout = 0.35f, bristles = 0.3f
+            realPaint = true, drag = 0.5f, bristles = 0.3f
         ),
         BrushPreset(
             id = "impasto", group = "Painting", name = "Impasto", size = 50f, hardness = 0.5f, flow = 0.95f,
             spacing = 0.05f, smoothing = 0.2f, grain = 0.35f, grainId = "yume-canvas", jitter = 0.05f,
             rotationMode = 1, pressureSize = 0.5f, pressureOpacity = 0.2f, wetMix = 0.5f,
-            realPaint = true, drag = 0.75f, dryout = 0.2f, bristles = 0.35f, pigment = true
+            realPaint = true, drag = 0.75f, bristles = 0.35f, pigment = true
         ),
         BrushPreset(
             id = "watercolor-round", group = "Painting", name = "Watercolor Round", size = 40f, hardness = 0.35f,
@@ -568,18 +581,18 @@ object BrushLibrary {
             id = "rp-oil-round", group = "Real Paint", name = "Wet Oil Round", size = 50f, hardness = 0.6f,
             flow = 1f, spacing = 0.04f, smoothing = 0.3f, pressureSize = 0.6f, pressureOpacity = 0.35f,
             tiltSize = 0.3f, rotationMode = 1,
-            realPaint = true, wetMix = 0.5f, drag = 0.6f, dryout = 0.3f, bristles = 0.35f, pigment = true
+            realPaint = true, wetMix = 0.5f, drag = 0.6f, bristles = 0.35f, pigment = true
         ),
         BrushPreset(
             id = "rp-oil-flat", group = "Real Paint", name = "Wet Oil Flat", size = 70f, hardness = 0.8f,
             flow = 1f, spacing = 0.04f, smoothing = 0.3f, shapeId = "yume-bristle", rotationMode = 1,
             rotation = 90f, pressureSize = 0.4f, pressureOpacity = 0.3f, tiltSize = 0.3f,
-            realPaint = true, wetMix = 0.45f, drag = 0.7f, dryout = 0.35f, bristles = 0.3f, pigment = true
+            realPaint = true, wetMix = 0.45f, drag = 0.7f, bristles = 0.3f, pigment = true
         ),
         BrushPreset(
             id = "rp-dry", group = "Real Paint", name = "Dry Brush", size = 60f, hardness = 0.7f, flow = 1f,
             spacing = 0.04f, smoothing = 0.3f, rotationMode = 1, pressureSize = 0.4f, pressureOpacity = 0.4f,
-            realPaint = true, wetMix = 0.15f, drag = 0.3f, dryout = 0.6f, bristles = 0.8f
+            realPaint = true, wetMix = 0.15f, drag = 0.3f, bristles = 0.8f
         ),
         BrushPreset(
             id = "rp-knife", group = "Real Paint", name = "Wet Knife", size = 56f, hardness = 1f, flow = 1f,
@@ -786,25 +799,25 @@ object BrushLibrary {
             id = "acr-round", group = "Acrylic", name = "Round Acrylic", size = 34f, hardness = 0.7f, flow = 0.85f,
             spacing = 0.06f, smoothing = 0.3f, grain = 0.3f, pressureSize = 0.6f, pressureOpacity = 0.35f,
             tiltSize = 0.3f, wetMix = 0.35f, opacityJitter = 0.1f, lumJitter = 0.03f,
-            realPaint = true, drag = 0.5f, dryout = 0.25f, bristles = 0.3f
+            realPaint = true, drag = 0.5f, bristles = 0.3f
         ),
         BrushPreset(
             id = "acr-flat", group = "Acrylic", name = "Flat Acrylic", size = 44f, hardness = 0.75f, flow = 0.9f,
             spacing = 0.05f, smoothing = 0.3f, grain = 0.35f, pressureSize = 0.4f, pressureOpacity = 0.3f,
             tiltSize = 0.4f, wetMix = 0.25f, rotationMode = 1, sizeJitter = 0.1f,
-            realPaint = true, drag = 0.55f, dryout = 0.3f, bristles = 0.55f
+            realPaint = true, drag = 0.55f, bristles = 0.55f
         ),
         BrushPreset(
             id = "acr-dry", group = "Acrylic", name = "Dry Brush Acrylic", size = 50f, hardness = 0.6f, flow = 0.7f,
             spacing = 0.05f, smoothing = 0.25f, grain = 0.9f, grainId = "yume-canvas", jitter = 0.03f,
             pressureSize = 0.5f, pressureOpacity = 0.5f, velocityOpacity = -0.4f,
-            realPaint = true, wetMix = 0.1f, drag = 0.3f, dryout = 0.8f, bristles = 0.7f
+            realPaint = true, wetMix = 0.1f, drag = 0.3f, bristles = 0.7f
         ),
         BrushPreset(
             id = "acr-thick", group = "Acrylic", name = "Thick Acrylic", size = 40f, hardness = 0.8f, flow = 1f,
             spacing = 0.05f, smoothing = 0.25f, grain = 0.25f, pressureSize = 0.5f, pressureOpacity = 0.2f,
             wetMix = 0.5f,
-            realPaint = true, drag = 0.7f, dryout = 0.15f, bristles = 0.25f
+            realPaint = true, drag = 0.7f, bristles = 0.25f
         ),
         BrushPreset(
             id = "acr-knife", group = "Acrylic", name = "Palette Knife", size = 46f, hardness = 1f, flow = 1f,
@@ -826,7 +839,7 @@ object BrushLibrary {
         BrushPreset(
             id = "gouache-opaque", group = "Painting", name = "Opaque Gouache", size = 38f, hardness = 0.8f, flow = 0.95f,
             spacing = 0.05f, smoothing = 0.3f, grain = 0.15f, pressureSize = 0.5f, pressureOpacity = 0.25f, wetMix = 0.2f,
-            realPaint = true, drag = 0.4f, dryout = 0.15f
+            realPaint = true, drag = 0.4f
         ),
 
         // ---- Drawing media

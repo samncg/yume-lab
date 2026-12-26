@@ -208,6 +208,8 @@ object YumeHarness {
                     out.append(PaintLab.bench())
                 } else if (only == "inklive") {
                     out.append(InkLab.live(app))
+                } else if (only == "inkdry") {
+                    out.append(InkLab.dry(app))
                 } else if (only == "inkheld") {
                     out.append(InkLab.held(app))
                 } else if (only == "inkends") {

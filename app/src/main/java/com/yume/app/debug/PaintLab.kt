@@ -348,7 +348,8 @@ object PaintLab {
         lab.block(60f, 100f, 180f, 280f, 0xFF1F4E9C.toInt())
         lab.block(240f, 100f, 180f, 280f, 0xFFF2C14E.toInt())
         session.color = 0xFFC8102E.toInt()
-        val oil = { size: Float -> lab.lib("rp-oil-round", size) }
+        // One that runs dry, so that is covered too.
+        val oil = { size: Float -> lab.lib("rp-oil-round", size) { it.copy(dryout = 0.3f) } }
         oil(48f)
         val mid = side / 2f
         when (name) {
@@ -362,7 +363,7 @@ object PaintLab {
             "pattern" -> engine.patternMode = 2
             "sample-all" -> {
                 engine.selectLayer(engine.newLayer(name = "over").id)
-                lab.lib("rp-oil-round", 48f) { it.copy(sampleAll = true) }
+                lab.lib("rp-oil-round", 48f) { it.copy(sampleAll = true, dryout = 0.3f) }
             }
             "mask" -> { engine.addMask(layer); layer.editMask = true; session.color = 0xFF000000.toInt() }
         }
@@ -416,7 +417,7 @@ object PaintLab {
             val cw = W / ids.size.toFloat()
             for ((c, id) in ids.withIndex()) {
                 for ((half, size) in listOf(70f, 20f).withIndex()) {
-                    lab.lib(id, size)
+                    lab.lib(id, size) { it.copy(dryout = BrushLibrary.formerDryout[id] ?: it.dryout) }
                     session.color = 0xFF1F4E9C.toInt()
                     val top = if (half == 0) 70f else 1130f
                     val gap = if (half == 0) 115f else 70f

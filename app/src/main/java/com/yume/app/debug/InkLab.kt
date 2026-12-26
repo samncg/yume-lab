@@ -129,6 +129,83 @@ object InkLab {
         return out.toString()
     }
 
+    /**
+     * No brush runs out of paint unless its "Runs dry" is turned up: one
+     * unbroken stroke of some 280 brush widths with every brush, whose last
+     * rows have to be as strong as its first. The brushes that used to run dry
+     * are painted once more at their old setting and have to fade, so the
+     * setting itself still works. Also: brushes saved by 1.6.0 are moved
+     * along, except where someone chose another value.
+     */
+    fun dry(app: YumeApp): String {
+        val oldS = TileStoreConfig.useSparseLayers
+        TileStoreConfig.useSparseLayers = true
+        val out = StringBuilder()
+        val rows = 8
+        val gap = 75f
+        val samples = ArrayList<Sample>()
+        fun add(x: Float, y: Float) = samples.add(Sample(x, y, 0.6f, 0.3f, 0.6f, 1_000_000_000L + samples.size * 1_000_000_000L / 240))
+        for (r in 0 until rows) {
+            val y = 50f + r * gap
+            for (k in 0..196) add(if (r % 2 == 0) 60f + k * 5f else 1040f - k * 5f, y)
+            if (r < rows - 1) for (k in 1 until 15) add(if (r % 2 == 0) 1040f else 60f, y + k * 5f)
+        }
+        /** How strong the last two rows are against the first two, or NaN for a brush that lays nothing here. */
+        fun lasts(p: BrushPreset): Float {
+            val b = Bench(1100, 630)
+            if (p.category == BrushCategory.Eraser) b.engine.fillLayer(b.engine.layers.first().id, 0xFF3A6EA5.toInt())
+            b.use(p.copy(size = 30f), 0xFF24344D.toInt())
+            val before = b.pixels()
+            b.play(samples, 8)
+            val after = b.pixels()
+            fun row(r: Int): Long {
+                var sum = 0L
+                val y0 = (50 + r * gap).toInt()
+                for (y in y0 - 34..y0 + 34) for (x in 160 until 940) {
+                    sum += abs(((after[y * 1100 + x] shr 16) and 0xFF) - ((before[y * 1100 + x] shr 16) and 0xFF))
+                }
+                return sum
+            }
+            val first = row(0) + row(1)
+            return if (first < 20_000L) Float.NaN else (row(rows - 2) + row(rows - 1)) / first.toFloat()
+        }
+        try {
+            val was = BrushLibrary.defaults.map { p -> BrushLibrary.formerDryout[p.id]?.let { p.copy(dryout = it) } ?: p }
+            fun saved(l: List<BrushPreset>) = org.json.JSONArray().apply { l.forEach { put(it.toJson()) } }.toString()
+            val moved = com.yume.app.data.PresetStore.parse(saved(was), false)
+            val chosen = was.map { if (it.id == "flat-brush") it.copy(dryout = 0.5f) else it }
+            val bad = ArrayList<String>()
+            if (BrushLibrary.defaults.any { it.dryout > 0f }) bad.add("a built-in brush runs dry")
+            if (moved.any { it.dryout > 0f }) bad.add("saved brushes still run dry")
+            if (moved.zip(was).any { (a, w) -> a != w.copy(dryout = a.dryout) }) bad.add("something else changed")
+            if (com.yume.app.data.PresetStore.parse(saved(chosen), false).first { it.id == "flat-brush" }.dryout != 0.5f) bad.add("a chosen value was lost")
+            if (com.yume.app.data.PresetStore.parse(saved(was), true) != was) bad.add("turned up again, it did not stay")
+            out.append("inkdry saved brushes: ${if (bad.isEmpty()) "PASS" else "FAIL " + bad.joinToString("; ")}\n")
+            val all = (com.yume.app.data.PresetStore(app).load() + BrushLibrary.defaults)
+                .filter { it.category != BrushCategory.Smudge }.distinctBy { it.copy(id = "", size = 0f) }
+            var fades = 0
+            var nothing = 0
+            var least = Float.MAX_VALUE
+            var leastName = ""
+            for (p in all) {
+                val left = lasts(p)
+                Log.i(TAG, "inkdry ${p.id} dryout ${p.dryout} left $left")
+                if (left.isNaN()) { nothing++; continue }
+                if (left < least) { least = left; leastName = p.id }
+                if (left < 0.8f) { fades++; out.append("inkdry ${p.id}: FAIL ${"%.2f".format(left)} left at the end\n") }
+            }
+            out.append("inkdry ${all.size} brushes, $fades fade, $nothing lay nothing on white, least ${"%.2f".format(least)} ($leastName): ${if (fades == 0) "PASS" else "FAIL"}\n")
+            val stay = was.filter { it.dryout > 0f }.map { it.id to lasts(it) }.filter { !(it.second < 0.5f) }
+            out.append("inkdry turned up again, ${BrushLibrary.formerDryout.size} brushes run dry: ${if (stay.isEmpty()) "PASS" else "FAIL $stay"}\n")
+        } catch (t: Throwable) {
+            Log.e(TAG, "inkdry failed", t)
+            out.append("inkdry: FAIL ${t.javaClass.simpleName}: ${t.message}\n")
+        } finally {
+            TileStoreConfig.useSparseLayers = oldS
+        }
+        return out.toString()
+    }
+
     /** As the render loop gives input (SurfaceRenderer), shortened to split strokes more often. */
     private const val LIVE_BUDGET_NS = 3_000_000L
     /** Far longer than any of these strokes may take. */
@@ -514,7 +591,8 @@ object InkLab {
             "radial" -> { b.use(preset("flat-nib", 22f), ink); e.symmetryRadial = 6; e.symmetryMirror = true; e.symmetryXPos = 350f; e.symmetryYPos = 260f; e.symmetryLocked = true }
             "pattern" -> { b.use(preset("studio-pen", 40f), ink); e.patternMode = 2 }
             "assist" -> { b.use(preset("studio-pen", 22f), ink); b.session.assist = 0.6f }
-            "real-paint" -> b.use(preset("rp-oil-round", 44f), ink)
+            // (Recorded with a brush that runs dry.)
+            "real-paint" -> b.use(preset("rp-oil-round", 44f).copy(dryout = 0.3f), ink)
             "watercolour" -> b.use(preset("watercolor-round", 44f), ink)
             "smudge" -> b.use(preset("smudge", 44f), ink)
             "tilt-shade" -> b.use(preset("graphite-shade", 60f), ink)
